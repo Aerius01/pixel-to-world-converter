@@ -274,6 +274,8 @@ def run_external(root: Path, tracks: pd.DataFrame, log_path: Path, meta: VideoMe
         completed = subprocess.run(command, capture_output=True, text=True)
         if completed.returncode != 0:
             raise ComparisonError(f"Converter at {root} failed (exit {completed.returncode}):\n{completed.stderr}")
+        if not completed.stdout.strip():
+            raise ComparisonError(f"Converter at {root} exited 0 but printed nothing on stdout:\n{completed.stderr}")
         imported = Path(json.loads(completed.stdout.strip().splitlines()[-1])["file"]).resolve()
         return pd.read_csv(out_path), imported
 
@@ -378,7 +380,10 @@ def input_difference(delivered: pd.DataFrame, old: pd.DataFrame) -> InputDiffere
     ]
     differing = np.zeros(len(m.rows), dtype=bool)
     for c in numeric:
-        differing |= np.abs(m.right(c) - m.left(c)) > INPUT_DIFF_TOLERANCE
+        difference = m.right(c) - m.left(c)
+        if c == "angle":
+            difference = wrap_degrees(difference)
+        differing |= ~(np.abs(difference) <= INPUT_DIFF_TOLERANCE)
     return InputDifference(
         len(delivered), len(old), m.only_left, m.only_right, int(differing.sum()), m.label_differences()
     )
@@ -405,7 +410,7 @@ def frame_gap_velocity(coordinate_fix: pd.DataFrame, final: pd.DataFrame, tracks
         difference = m.right(name) - m.left(name)
         if name == "angle":
             difference = wrap_degrees(difference)
-        changed |= np.abs(difference) > VELOCITY_CHANGE_TOLERANCE
+        changed |= ~(np.abs(difference) <= VELOCITY_CHANGE_TOLERANCE)
     gap_steps, gap_targets = count_frame_gaps(tracks)
     return FrameGapVelocity(
         gap_steps=gap_steps,
