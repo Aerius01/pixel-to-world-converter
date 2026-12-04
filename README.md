@@ -11,8 +11,9 @@ This package implements a 5-stage pipeline for converting 2D pixel coordinates f
 - Handles noisy GPS and IMU measurements
 - Ray-plane intersection for pixel-to-world projection
 - Per-frame ground-plane homographies for ad-hoc bounding box projection
-- ENU (East-North-Up) coordinate system with configurable reference point
-- Support for gimbal-mounted cameras with arbitrary orientations
+- One explicit ENU (East-North-Up) world frame, origin at the first log row
+- Support for gimbal-mounted cameras at any pitch, yaw and roll
+- Requires Python 3.10 or newer
 
 ## Installation
 
@@ -57,19 +58,21 @@ For projecting bounding boxes to world coordinates at inference time, precompute
 ```python
 from pixel_to_world_converter import compute_homographies, project_bbox
 
-# Precompute — runs the same pose estimation pipeline (stages 1–4), outputs one
-# 3x3 projective matrix per frame that maps pixels → ENU world coordinates
+# Precompute: runs the same pose estimation pipeline (stages 1-4), outputs one
+# 3x3 projective matrix per frame that maps pixels to (East, North) in meters
 H = compute_homographies('drone_log.csv', 'drone_video.mp4', ground_z=0.0)
 
-# Apply at inference time — cheap 3x3 matrix multiply per bounding box
+# Apply at inference time: cheap 3x3 matrix multiply per bounding box
 frame_id = 42
 cx, cy, w, h = 960.0, 540.0, 120.0, 80.0
 corners = project_bbox(cx, cy, w, h, H[frame_id])
-# corners: ndarray (4, 2) — world (East, North) in ENU meters for each corner,
+# corners: ndarray (4, 2): world (East, North) in ENU meters for each corner,
 #          ordered: top-left, top-right, bottom-right, bottom-left
 ```
 
 The `ground_z` parameter specifies the ground plane altitude in meters (default `0.0` = sea level). Adjust this if targets are at a known elevation above sea level.
+
+Homogeneous coordinates: for pixels on the ground in front of the camera the third component `w` of `H @ [u, v, 1]` is negative in 2.0.0, so code that applies `H` itself must not assume `w > 0`. `project_bbox` handles this and raises `ValueError` if a corner is not on the ground in front of the camera.
 
 ## Pipeline Architecture
 
@@ -90,13 +93,15 @@ Performs a backward pass through the Kalman-filtered estimates to refine camera 
 Computes 4x4 transformation matrices for each frame based on:
 - Smoothed camera position from RTS
 - Gimbal angles (roll, pitch, yaw) from sensor logs
-- Drone orientation (converted from NED to ENU coordinate system)
+- Drone velocities converted from the log's NED order to ENU (see Coordinate Systems)
 
 ### 5. Pixel-to-World Projection
 Projects 2D pixel coordinates to 3D world coordinates using:
-- Ray-plane intersection (assuming targets are at sea level)
+- Ray-plane intersection (assuming targets are at sea level, z = 0)
 - Camera intrinsic matrix (focal length, sensor size)
 - Camera extrinsic matrices from stage 4
+
+A pixel whose ray does not hit the sea in front of the camera (at or above the horizon, or a camera not above the plane) raises `ProjectionError`. There is no fallback: `convert_pixel_to_world` and `build_frame_homographies` abort and the message names the frame.
 
 ## Input Data Requirements
 
@@ -114,10 +119,10 @@ id,x,y,frame,label
 Must contain columns as defined in `DRONE_LOG_SCHEMA`:
 - Timestamp: `time(millisecond)`
 - GPS: `latitude`, `longitude`, `altitude(m)`
-- IMU: `velocityX(mps)`, `velocityY(mps)`, `velocityZ(mps)` (NED frame) - **all rows must contain valid velocity values for Kalman filtering**
-- Gimbal: `gimbalPitchRaw`, `gimbalRollRaw`, `gimbalYawRaw` (raw values are divided by `CONVERSION_FACTOR` during processing; default is 10.0, meaning gimbal angles are expected to be 10x their normal 360° values)
+- IMU: `velocityX(mps)`, `velocityY(mps)`, `velocityZ(mps)` (NED order: North, East, Down) - **all rows must contain valid velocity values for Kalman filtering**
+- Gimbal: `gimbalPitchRaw`, `gimbalRollRaw`, `gimbalYawRaw` (raw values are tenths of a degree and are divided by `CONVERSION_FACTOR` during processing; default is 10.0). See Coordinate Systems for the angle convention
 
-**⚠️ Important:** The sensor log must be filtered to exactly match the video duration. It is assumed that frame 0 in `image_tracks` corresponds to row 0 in the sensor log (regardless as to the value of the 'time(millisecond)' column), and then subsequent frames are matched to associated sensor log rows based on the video fps and the row time(millisecond) value. Trim your sensor log to start at the video start time and end at the video end time.
+**Important:** The sensor log must be filtered to exactly match the video duration. It is assumed that frame 0 in `image_tracks` corresponds to row 0 in the sensor log (regardless as to the value of the 'time(millisecond)' column), and then subsequent frames are matched to associated sensor log rows based on the video fps and the row time(millisecond) value. Trim your sensor log to start at the video start time and end at the video end time.
 
 ```csv
 time(millisecond),latitude,longitude,altitude(m),velocityX(mps),velocityY(mps),velocityZ(mps),gimbalPitchRaw,gimbalRollRaw,gimbalYawRaw
@@ -144,8 +149,7 @@ FOCAL_LENGTH = 0.0088               # meters
 SENSOR_WIDTH = 0.0132               # meters (DJI sensor width)
 
 # Gimbal Parameters
-GIMBAL_PITCH_OFFSET = -math.pi / 2.0  # Gimbal pitch offset to correct reference frame
-CONVERSION_FACTOR = 10.0              # Converting raw gimbal angles to real angles
+CONVERSION_FACTOR = 10.0            # Raw gimbal angles are tenths of a degree
 ```
 
 ## Output Format
@@ -161,7 +165,7 @@ The output DataFrame contains smoothed world trajectories with the following col
 | `avg_vel` | Speed in m/s (magnitude) |
 | `avg_pixel_pos_x` | Original pixel x-coordinate |
 | `avg_pixel_pos_y` | Original pixel y-coordinate |
-| `angle` | Heading in degrees (0=East, 90=North) |
+| `angle` | Heading in degrees, `atan2(north, east)`: 0 = East, 90 = North, counterclockwise (not a compass bearing) |
 | `frame` | Video frame number |
 | `target_id` | Tracked object ID |
 | `species_label` | Object classification label |
@@ -169,11 +173,35 @@ The output DataFrame contains smoothed world trajectories with the following col
 | `ref_longitude` | Reference GPS longitude (origin) |
 | `ref_altitude` | Reference altitude (sea level = 0) |
 
+`avg_pos_x` and `avg_vel_x` are East, `avg_pos_y` and `avg_vel_y` are North.
+
 ## Coordinate Systems
 
-- **Input (Sensor):** NED (North-East-Down) from drone IMU
-- **Processing:** ENU (East-North-Up) with origin at first GPS position
-- **Output:** ENU coordinates in meters relative to reference GPS point
+**World frame (output and all internal processing):** ENU, x = East, y = North, z = Up, in meters. The origin is the first row of the drone log: its latitude and longitude, at altitude 0 (sea level). Targets are projected onto the sea plane z = 0. Homographies map pixels to (East, North).
+
+**Sensor log velocities:** NED order, `velocityX` = North, `velocityY` = East, `velocityZ` = Down. They are mapped to ENU as `[velocityY, velocityX, -velocityZ]`.
+
+**Gimbal angles** (raw log values are tenths of a degree):
+- Yaw: clockwise from North.
+- Pitch: 0 = horizon, -90 = straight down.
+- Roll: rotation about the camera's forward axis.
+- There is no pitch offset constant; the angles are used as logged. Pitch -90 is a nadir (straight down) view.
+
+**`angle` output:** `atan2(north, east)` in degrees, 0 = East, 90 = North, counterclockwise.
+
+## Changes in 2.0.0
+
+Version 2.0.0 changes output values. Review any code that reads 1.x outputs.
+
+- **Axes:** 1.x documented ENU but wrote x = North and y = East. Now `avg_pos_x` / `avg_vel_x` are East and `avg_pos_y` / `avg_vel_y` are North.
+- **Angle:** 1.x `angle` was a compass bearing. Now it is `atan2(north, east)` in degrees, 0 = East, 90 = North, counterclockwise.
+- **Velocity signs:** North and vertical log velocities had the wrong sign in 1.x, giving camera position errors of up to about 1.5 m on moving flights.
+- **Tilted gimbal:** footage with pitch other than -90 was projected to the wrong place (at pitch -76 the image centre landed about 5 m behind the drone instead of about 5 m ahead, and the tilt ignored yaw). Fixed with an explicit gimbal camera model.
+- **Roll:** gimbal roll was treated as a sideways tilt; it is now rotation about the camera's forward axis.
+- **`ProjectionError`:** a pixel whose ray does not hit the sea in front of the camera now raises `ProjectionError` (a `PixelToWorldError`) instead of a silent fallback.
+- **Requirements:** Python 3.10 or newer. `GIMBAL_PITCH_OFFSET` is removed.
+
+Scripts that read `avg_pos_x`, `avg_pos_y` or `angle` from 1.x outputs must swap the two position columns and convert the angle (`angle_new = 90 - bearing`, modulo 360). See `reports/2.0.0-comparison.md` for the before/after comparison.
 
 ## API Reference
 
@@ -191,7 +219,7 @@ Runs pipeline stages 1–4 on the drone log and returns one 3×3 ground-plane ho
 
 **Parameters:**
 - `drone_log_path` (`str`): Path to drone sensor log CSV (see Input Data Requirements)
-- `video_path` (`str`): Path to video file — used only to extract fps, resolution, and frame count
+- `video_path` (`str`): Path to video file: used only to extract fps, resolution, and frame count
 - `ground_z` (`float`): Altitude of the ground plane in meters (default `0.0` = sea level)
 
 **Returns:** `ndarray` of shape `(num_frames, 3, 3)`
@@ -199,7 +227,7 @@ Runs pipeline stages 1–4 on the drone log and returns one 3×3 ground-plane ho
 ---
 
 #### `project_bbox(cx, cy, w, h, H)`
-Projects a single bounding box through a precomputed homography. Raises `ValueError` if the camera orientation is degenerate (ray parallel to or straddling the ground plane).
+Projects a single bounding box through a precomputed homography. Raises `ValueError` if a corner does not land on the ground in front of the camera (ray parallel to or straddling the ground plane).
 
 **Parameters:**
 - `cx` (`float`): Bounding box centre x in pixels
@@ -208,12 +236,12 @@ Projects a single bounding box through a precomputed homography. Raises `ValueEr
 - `h` (`float`): Bounding box height in pixels
 - `H` (`ndarray`, shape `(3, 3)`): Per-frame homography from `compute_homographies` or `build_frame_homographies`
 
-**Returns:** `ndarray` of shape `(4, 2)` — ENU (East, North) world coordinates in meters for each corner, ordered top-left → top-right → bottom-right → bottom-left
+**Returns:** `ndarray` of shape `(4, 2)`: ENU (East, North) world coordinates in meters for each corner, ordered top-left → top-right → bottom-right → bottom-left
 
 ### Low-Level API
 
 #### `convert_pixel_to_world(image_tracks_df, sensor_data_df, fps, width, height, num_frames)`
-Pipeline function used by `convert()`. Accepts pre-loaded DataFrames if you need to bypass file I/O.
+Pipeline function used by `convert()`. Accepts pre-loaded DataFrames if you need to bypass file I/O. Raises `ProjectionError` if any detection's ray misses the sea in front of the camera.
 
 ---
 
@@ -239,15 +267,15 @@ pixel_to_world_converter/
 ├── pipeline.py              # 5-stage pipeline (point tracks + homography variants)
 ├── config.py                # Configuration constants
 ├── schema.py                # Data validation schemas
+├── errors.py                # Exceptions (incl. ProjectionError)
+├── geometry.py              # ENU frame, gimbal camera model, pixel-to-ground projection
 ├── preprocessing/
 │   └── sensor_alignment.py  # Frame-to-sensor timestamp mapping
 ├── pose_estimation/
 │   ├── kalman.py            # Kalman filter implementation
-│   ├── smoother.py          # RTS smoother
-│   └── extrinsics.py        # Camera intrinsic and extrinsic matrices
+│   └── smoother.py          # RTS smoother
 └── projection/
-    ├── homography.py        # Ground-plane homography and bounding box projection
-    ├── pixel_to_world.py    # Ray-plane intersection (point tracks)
+    ├── homography.py        # Bounding box projection through a homography
     └── trajectory.py        # Trajectory smoothing and processing
 ```
 

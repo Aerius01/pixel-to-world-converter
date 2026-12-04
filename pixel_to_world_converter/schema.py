@@ -22,8 +22,9 @@ class DroneLogSchema:
 
     Drone logs must contain synchronized GPS, IMU velocity, and gimbal orientation
     data. All timestamps are in milliseconds, positions in WGS84 geodetic coordinates,
-    velocities in meters per second (NED frame), and gimbal angles in raw units
-    (which get divided by CONVERSION_FACTOR=10.0 during processing).
+    velocities in meters per second (NED frame: North, East, Down), and gimbal angles
+    in raw units of tenths of a degree (divided by CONVERSION_FACTOR=10.0 during processing).
+    The pipeline maps the log velocities to ENU as [velocityY, velocityX, -velocityZ].
 
     Attributes:
         time_col: Timestamp in milliseconds since epoch
@@ -33,9 +34,9 @@ class DroneLogSchema:
         vel_x_col: Velocity in North direction (NED frame, meters/second)
         vel_y_col: Velocity in East direction (NED frame, meters/second)
         vel_z_col: Velocity in Down direction (NED frame, meters/second)
-        gimbal_pitch_col: Raw gimbal pitch angle (needs CONVERSION_FACTOR and offset)
-        gimbal_roll_col: Raw gimbal roll angle (needs CONVERSION_FACTOR)
-        gimbal_yaw_col: Raw gimbal yaw angle (needs CONVERSION_FACTOR)
+        gimbal_pitch_col: Raw gimbal pitch angle (0 = horizon, -900 = straight down; needs CONVERSION_FACTOR)
+        gimbal_roll_col: Raw gimbal roll angle about the camera's forward axis (needs CONVERSION_FACTOR)
+        gimbal_yaw_col: Raw gimbal yaw angle, clockwise from North (needs CONVERSION_FACTOR)
     """
     time_col: str = 'time(millisecond)'
     lat_col: str = 'latitude'
@@ -147,6 +148,7 @@ class WorldTrajectorySchema:
         - X-axis: East (meters)
         - Y-axis: North (meters)
         - Z-axis: Up (altitude relative to sea level = 0)
+        - Targets are projected onto the sea plane z = 0
 
     Attributes:
         avg_pos_x_col: Smoothed world position X (East, meters)
@@ -156,7 +158,7 @@ class WorldTrajectorySchema:
         avg_vel_col: Smoothed velocity magnitude (meters/second)
         avg_pixel_pos_x_col: Original pixel x-coordinate
         avg_pixel_pos_y_col: Original pixel y-coordinate
-        angle_col: Heading angle in degrees (0 = East, 90 = North)
+        angle_col: Heading in degrees, atan2(north, east): 0 = East, 90 = North, counterclockwise
         frame_col: Frame number
         target_id_col: Trajectory identifier (matches input 'id')
         species_label_col: Species classification
