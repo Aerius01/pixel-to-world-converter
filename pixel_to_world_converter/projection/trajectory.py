@@ -150,12 +150,16 @@ class TrajectoryProcessor:
 
         Raises:
             ProjectionError: If a detection cannot be projected onto the sea plane
+            DataLoadError: If the frames do not strictly increase
         """
         pixels = np.column_stack([pixel_tracks['x'].to_numpy(), pixel_tracks['y'].to_numpy()])
         frame_nums = pixel_tracks['frame'].to_numpy()
         positions = self._project(target_id, pixels.astype(np.float64), frame_nums)
 
-        velocities = detection_velocities(positions, frame_nums, self.time_per_frame_s, VELOCITY_BUFFER_SIZE)
+        try:
+            velocities = detection_velocities(positions, frame_nums, self.time_per_frame_s, VELOCITY_BUFFER_SIZE)
+        except DataLoadError as error:
+            raise DataLoadError(f"Target {target_id}: {error}") from error
 
         speeds = np.linalg.norm(velocities, axis=1)
         return [
