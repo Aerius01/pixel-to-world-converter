@@ -2,10 +2,12 @@
 
 Usage:
     python scripts/compare_versions.py --before <worktree of 41f28c0> --out <dir> [--data <sample folder>]
-        [--plots-dir <dir>]
+        [--plots-dir <dir>] [--coordinate-fix <worktree of 2.0.0 without the frame-gap velocity fix>]
 
-"Before" runs in a subprocess with the old checkout first on ``sys.path`` (both versions share the package name),
-"new" is the package importable in this interpreter. The 1.x output columns are mapped as described in the
+"Before" (and the optional coordinate-fix-only version) runs in a subprocess with its checkout first on
+``sys.path`` (all versions share the package name), "new" is the package importable in this interpreter.
+With ``--coordinate-fix`` the velocity change at frame gaps (coordinate-fix-only versus final) is also tabulated.
+The 1.x output columns are mapped as described in the
 roadmap (D13): old ``avg_pos_y`` is East, old ``avg_pos_x`` is North, old angle in maths style is ``90 - angle``.
 
 Writes into ``--out``: ``world_coordinates/``, ``preferred_format/``, ``tables/`` (Markdown and CSV) and, unless
@@ -49,6 +51,10 @@ GIMBAL_RAW_PER_DEGREE = 10.0
 NADIR_PITCH_DEG = -90.0
 NADIR_PITCH_TOLERANCE_DEG = 1.0
 INPUT_DIFF_TOLERANCE = 1e-6
+POSITION_COLUMNS = ["avg_pos_x", "avg_pos_y"]
+VELOCITY_COLUMNS = ["avg_vel_x", "avg_vel_y", "avg_vel", "angle"]
+POSITION_IDENTICAL_TOLERANCE = 1e-9
+VELOCITY_CHANGE_TOLERANCE = 1e-9
 FULL_CIRCLE_DEG = 360.0
 HALF_CIRCLE_DEG = 180.0
 QUARTER_CIRCLE_DEG = 90.0
@@ -66,7 +72,7 @@ COLOR_NEW = "#0072B2"
 COLOR_DELIVERED = "#999999"
 
 # Run in a fresh interpreter (``python -I -c``): old package first on sys.path, results exchanged through files.
-OLD_RUNNER = """
+EXTERNAL_RUNNER = """
 import json, sys
 import pandas as pd
 old_root, tracks_path, log_path, meta_json, out_path = sys.argv[1:6]
@@ -143,6 +149,17 @@ class InputDifference:
 
 
 @dataclass(frozen=True)
+class FrameGapVelocity:
+    """Velocity change at frame gaps: coordinate-fix-only 2.0.0 versus final 2.0.0 (positions must be identical)."""
+
+    gap_steps: int
+    targets_with_gaps: int
+    rows_changed: int
+    speed_mps: Spread
+    heading_deg: Spread
+
+
+@dataclass(frozen=True)
 class FlightResult:
     flight: str
     pitch_deg: float
@@ -151,6 +168,7 @@ class FlightResult:
     vs_old: BaselineComparison
     vs_delivered: BaselineComparison
     input_difference: InputDifference
+    frame_gap: FrameGapVelocity | None
     seconds_old: float
     seconds_new: float
 
@@ -221,20 +239,20 @@ def read_tracks(path: Path) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 
-def run_old(before_root: Path, tracks: pd.DataFrame, log_path: Path, meta: VideoMeta) -> tuple[pd.DataFrame, Path]:
-    """Run the 1.x converter in a subprocess; returns its output and the package file it actually imported."""
+def run_external(root: Path, tracks: pd.DataFrame, log_path: Path, meta: VideoMeta) -> tuple[pd.DataFrame, Path]:
+    """Run another checkout's converter in a subprocess; returns its output and the package file it imported."""
     with tempfile.TemporaryDirectory() as tmp:
         tracks_path = Path(tmp) / "tracks.csv"
-        out_path = Path(tmp) / "old_out.csv"
+        out_path = Path(tmp) / "external_out.csv"
         tracks.to_csv(tracks_path, index=False)
         meta_json = json.dumps(
             {"fps": meta.fps, "width": meta.width, "height": meta.height, "num_frames": meta.num_frames}
         )
-        command = [sys.executable, "-I", "-c", OLD_RUNNER, str(before_root), str(tracks_path), str(log_path),
+        command = [sys.executable, "-I", "-c", EXTERNAL_RUNNER, str(root), str(tracks_path), str(log_path),
                    meta_json, str(out_path)]
         completed = subprocess.run(command, capture_output=True, text=True)
         if completed.returncode != 0:
-            raise ComparisonError(f"Old converter failed (exit {completed.returncode}):\n{completed.stderr}")
+            raise ComparisonError(f"Converter at {root} failed (exit {completed.returncode}):\n{completed.stderr}")
         imported = Path(json.loads(completed.stdout.strip().splitlines()[-1])["file"]).resolve()
         return pd.read_csv(out_path), imported
 
@@ -314,6 +332,39 @@ def input_difference(delivered: pd.DataFrame, old: pd.DataFrame) -> InputDiffere
     return InputDifference(len(delivered), len(old), only_delivered, only_old, int(differing.sum()))
 
 
+def count_frame_gaps(tracks: pd.DataFrame) -> tuple[int, int]:
+    """Steps where a target skipped frames, and the number of targets with at least one such step."""
+    steps = tracks.groupby("id", sort=False)["frame"].diff()
+    gap_rows = steps > 1
+    return int(gap_rows.sum()), int(tracks.loc[gap_rows, "id"].nunique())
+
+
+def frame_gap_velocity(coordinate_fix: pd.DataFrame, final: pd.DataFrame, tracks: pd.DataFrame) -> FrameGapVelocity:
+    """Rows whose velocity changed between coordinate-fix-only and final, with positions asserted identical."""
+    m, only_fix, only_final = match_rows(coordinate_fix, final)
+    if only_fix or only_final:
+        raise ComparisonError(f"Coordinate-fix and final outputs differ in rows ({only_fix} vs {only_final})")
+
+    def col(name: str, side: str) -> np.ndarray:
+        return m[f"{name}_{side}"].to_numpy(dtype=np.float64)
+
+    for name in POSITION_COLUMNS:
+        worst = float(np.max(np.abs(col(name, "new") - col(name, "old")), initial=0.0))
+        if not worst <= POSITION_IDENTICAL_TOLERANCE:
+            raise ComparisonError(f"{name} differs between coordinate-fix-only and final by up to {worst:g} m")
+    changed = np.zeros(len(m), dtype=bool)
+    for name in VELOCITY_COLUMNS:
+        changed |= np.abs(col(name, "new") - col(name, "old")) > VELOCITY_CHANGE_TOLERANCE
+    gap_steps, gap_targets = count_frame_gaps(tracks)
+    return FrameGapVelocity(
+        gap_steps=gap_steps,
+        targets_with_gaps=gap_targets,
+        rows_changed=int(changed.sum()),
+        speed_mps=spread(np.abs(col("avg_vel", "new") - col("avg_vel", "old"))[changed]),
+        heading_deg=spread(np.abs(wrap_degrees(col("angle", "new") - col("angle", "old")))[changed]),
+    )
+
+
 def to_preferred_format(world: pd.DataFrame) -> pd.DataFrame:
     """MarlinTracking's preferred layout: FRAME_IDX, then X_<id>_<label>, Y_<id>_<label> per target by id."""
     frames = np.arange(int(world["frame"].max()) + 1)
@@ -385,13 +436,41 @@ def input_difference_table(results: list[FlightResult]) -> str:
     return markdown_table(headers, rows)
 
 
+def frame_gap_table(results: list[FlightResult]) -> str:
+    headers = ["Flight", "Frame gaps (steps)", "Targets with gaps", "Rows with changed velocity",
+               "Speed change, median (m/s)", "95th percentile (m/s)", "Largest (m/s)",
+               "Heading change, median (deg)", "95th percentile (deg)", "Largest (deg)"]
+    rows = []
+    for r in results:
+        g = r.frame_gap
+        if g is None:
+            raise ComparisonError(f"No frame-gap result for {r.flight}")
+        rows.append([r.flight, f"{g.gap_steps:,}", f"{g.targets_with_gaps:,}", f"{g.rows_changed:,}",
+                     _f(g.speed_mps.median), _f(g.speed_mps.p95), _f(g.speed_mps.maximum),
+                     _f(g.heading_deg.median, 1), _f(g.heading_deg.p95, 1), _f(g.heading_deg.maximum, 1)])
+    gaps = [r.frame_gap for r in results if r.frame_gap is not None]
+    rows.append(["**All flights**", f"{sum(g.gap_steps for g in gaps):,}",
+                 f"{sum(g.targets_with_gaps for g in gaps):,}", f"{sum(g.rows_changed for g in gaps):,}",
+                 "", "", "", "", "", ""])
+    return markdown_table(headers, rows)
+
+
 def results_frame(results: list[FlightResult]) -> pd.DataFrame:
     """Every metric of every flight and baseline as one flat table."""
     records = []
     for r in results:
+        gap: dict[str, float] = {}
+        if r.frame_gap is not None:
+            g = r.frame_gap
+            gap = {
+                "gap_steps": g.gap_steps, "gap_targets": g.targets_with_gaps, "gap_rows_changed": g.rows_changed,
+                "gap_speed_median_mps": g.speed_mps.median, "gap_speed_p95_mps": g.speed_mps.p95,
+                "gap_speed_max_mps": g.speed_mps.maximum, "gap_heading_median_deg": g.heading_deg.median,
+                "gap_heading_p95_deg": g.heading_deg.p95, "gap_heading_max_deg": g.heading_deg.maximum,
+            }
         for baseline in ("vs_old", "vs_delivered"):
             c: BaselineComparison = getattr(r, baseline)
-            records.append({
+            records.append({**gap,
                 "flight": r.flight, "baseline": baseline, "pitch_deg": r.pitch_deg,
                 "matched_rows": c.matched_rows, "only_in_old": c.only_in_old, "only_in_new": c.only_in_new,
                 "name_pos_x_m": c.by_name.pos_x_m, "name_pos_y_m": c.by_name.pos_y_m,
@@ -463,8 +542,23 @@ def plot_tracks(flight: str, old: pd.DataFrame, new: pd.DataFrame, path: Path) -
 # ---------------------------------------------------------------------------
 
 
+def run_checked(root: Path, package_dir: Path, tracks: pd.DataFrame, log_path: Path, meta: VideoMeta) -> pd.DataFrame:
+    """``run_external`` plus the check that the imported package is the expected one."""
+    output, imported = run_external(root, tracks, log_path, meta)
+    if imported.parent != package_dir:
+        raise ComparisonError(f"Runner imported {imported}, expected a package under {package_dir}")
+    return output
+
+
 def process_flight(
-    flight: str, data_dir: Path, before_root: Path, out_dir: Path, plots_dir: Path, old_dir: Path
+    flight: str,
+    data_dir: Path,
+    before_root: Path,
+    out_dir: Path,
+    plots_dir: Path,
+    old_dir: Path,
+    coordinate_fix_root: Path | None,
+    coordinate_fix_dir: Path | None,
 ) -> FlightResult:
     """Convert one flight with both versions, compare, and write its outputs."""
     log_path = data_dir / "corrected_flight_logs" / f"{flight}.csv"
@@ -474,14 +568,17 @@ def process_flight(
     pitch = float(np.median(log[GIMBAL_PITCH_COLUMN]) / GIMBAL_RAW_PER_DEGREE)
 
     start = time.perf_counter()
-    old, imported_old = run_old(before_root, tracks, log_path, meta)
+    old = run_checked(before_root, old_dir, tracks, log_path, meta)
     seconds_old = time.perf_counter() - start
-    if imported_old.parent != old_dir:
-        raise ComparisonError(f"Old runner imported {imported_old}, expected a package under {old_dir}")
 
     start = time.perf_counter()
     new = convert_pixel_to_world(tracks, log, meta.fps, meta.width, meta.height, meta.num_frames)
     seconds_new = time.perf_counter() - start
+
+    gap: FrameGapVelocity | None = None
+    if coordinate_fix_root is not None and coordinate_fix_dir is not None:
+        coordinate_fix = run_checked(coordinate_fix_root, coordinate_fix_dir, tracks, log_path, meta)
+        gap = frame_gap_velocity(coordinate_fix, new, tracks)
 
     delivered = pd.read_csv(data_dir / "processed_tracks" / "world_coordinates" / f"{flight}_world_trajectory.csv")
 
@@ -498,6 +595,7 @@ def process_flight(
         vs_old=compare_to_new(old, new),
         vs_delivered=compare_to_new(delivered, new),
         input_difference=input_difference(delivered, old),
+        frame_gap=gap,
         seconds_old=seconds_old,
         seconds_new=seconds_new,
     )
@@ -532,6 +630,8 @@ def checks(results: list[FlightResult]) -> list[str]:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--before", type=Path, required=True, help="worktree of the 1.x converter (41f28c0)")
+    parser.add_argument("--coordinate-fix", type=Path, default=None,
+                        help="worktree of 2.0.0 without the frame-gap velocity fix (adds the frame-gap table)")
     parser.add_argument("--out", type=Path, required=True, help="output folder (outside the repo)")
     parser.add_argument("--data", type=Path, default=None, help="sample-data folder (default: see D10)")
     parser.add_argument("--plots-dir", type=Path, default=None, help="PNG folder (default: <out>/plots)")
@@ -551,6 +651,16 @@ def main(argv: list[str] | None = None) -> None:
     if old_dir == new_dir:
         raise ComparisonError(f"Before and new are the same package directory ({new_dir}); refusing to run")
 
+    coordinate_fix_root = args.coordinate_fix.resolve() if args.coordinate_fix else None
+    coordinate_fix_dir = None
+    if coordinate_fix_root is not None:
+        coordinate_fix_dir = (coordinate_fix_root / "pixel_to_world_converter").resolve()
+        print(f"coordinate-fix package: {coordinate_fix_dir}")
+        if not (coordinate_fix_dir / "__init__.py").is_file():
+            raise ComparisonError(f"--coordinate-fix {coordinate_fix_root} has no pixel_to_world_converter package")
+        if len({old_dir, new_dir, coordinate_fix_dir}) != 3:
+            raise ComparisonError(f"Package directories must all differ: {old_dir}, {new_dir}, {coordinate_fix_dir}")
+
     data_dir = resolve_data_dir(args.data)
     out_dir = args.out.resolve()
     plots_dir = (args.plots_dir or out_dir / "plots").resolve()
@@ -561,7 +671,9 @@ def main(argv: list[str] | None = None) -> None:
 
     results: list[FlightResult] = []
     for flight in list_flights(data_dir):
-        result = process_flight(flight, data_dir, before_root, out_dir, plots_dir, old_dir)
+        result = process_flight(
+            flight, data_dir, before_root, out_dir, plots_dir, old_dir, coordinate_fix_root, coordinate_fix_dir
+        )
         results.append(result)
         print(f"{flight}: {result.rows_new:,} rows, old {result.seconds_old:.1f} s, new {result.seconds_new:.1f} s")
 
@@ -574,6 +686,8 @@ def main(argv: list[str] | None = None) -> None:
         "unmatched_rows": unmatched_table(results),
         "input_differences": input_difference_table(results),
     }
+    if coordinate_fix_root is not None:
+        sections["frame_gap_velocity"] = frame_gap_table(results)
     for name, text in sections.items():
         (tables / f"{name}.md").write_text(text)
         print(f"\n## {name}\n{text}")
