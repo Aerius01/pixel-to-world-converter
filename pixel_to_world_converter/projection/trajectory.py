@@ -58,12 +58,12 @@ def step_velocities(
     Raises:
         DataLoadError: If frames do not strictly increase.
     """
-    bad = np.flatnonzero(np.diff(frames) <= 0)
+    gaps = np.diff(frames)
+    bad = np.flatnonzero(gaps <= 0)
     if bad.size:
         i = int(bad[0])
         raise DataLoadError(f"Frames must strictly increase, got {frames[i]} followed by {frames[i + 1]}")
-    durations = np.diff(frames) * time_per_frame_s
-    velocities = np.diff(positions, axis=0) / durations[:, None]
+    velocities = np.diff(positions, axis=0) / (gaps * time_per_frame_s)[:, None]
     speeds = np.linalg.norm(velocities, axis=1)
     scale = np.where(speeds > MAX_VELOCITY, MAX_VELOCITY / np.where(speeds > 0, speeds, 1.0), 1.0)
     return velocities * scale[:, None]
@@ -151,30 +151,34 @@ class TrajectoryProcessor:
         Raises:
             ProjectionError: If a detection cannot be projected onto the sea plane
         """
-        pixels = pixel_tracks[['x', 'y']].to_numpy()
+        pixels = np.column_stack([pixel_tracks['x'].to_numpy(), pixel_tracks['y'].to_numpy()])
         frame_nums = pixel_tracks['frame'].to_numpy()
         positions = self._project(target_id, pixels.astype(np.float64), frame_nums)
 
         velocities = detection_velocities(positions, frame_nums, self.time_per_frame_s, VELOCITY_BUFFER_SIZE)
 
+        speeds = np.linalg.norm(velocities, axis=1)
         return [
             TrajectoryRecord(
-                avg_pos_x=float(positions[i, 0]),
-                avg_pos_y=float(positions[i, 1]),
-                avg_vel_x=float(velocities[i, 0]),
-                avg_vel_y=float(velocities[i, 1]),
-                avg_vel=float(np.linalg.norm(velocities[i])),
-                avg_pixel_pos_x=int(pixels[i][0]),
-                avg_pixel_pos_y=int(pixels[i][1]),
-                angle=math.degrees(math.atan2(velocities[i, 1], velocities[i, 0])),
-                frame=int(frame_nums[i]),
+                avg_pos_x=pos_x,
+                avg_pos_y=pos_y,
+                avg_vel_x=vel_x,
+                avg_vel_y=vel_y,
+                avg_vel=speed,
+                avg_pixel_pos_x=int(u),
+                avg_pixel_pos_y=int(v),
+                angle=math.degrees(math.atan2(vel_y, vel_x)),
+                frame=int(frame),
                 target_id=target_id,
                 species_label=species_label,
                 ref_latitude=self.origin.latitude,
                 ref_longitude=self.origin.longitude,
                 ref_altitude=self.origin.altitude,
             )
-            for i in range(len(positions))
+            for (pos_x, pos_y), (vel_x, vel_y), speed, (u, v), frame in zip(
+                positions.tolist(), velocities.tolist(), speeds.tolist(), pixels.tolist(), frame_nums.tolist(),
+                strict=True,
+            )
         ]
 
 

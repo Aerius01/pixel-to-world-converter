@@ -165,6 +165,25 @@ def test_batch_projection_equals_scalar_exactly_with_a_pose_per_row() -> None:
     assert (batch == scalar).all()
 
 
+def test_batch_projection_equals_scalar_exactly_for_fortran_ordered_pixels() -> None:
+    rng = np.random.default_rng(1)
+    us, vs = np.meshgrid(np.linspace(0, WIDTH, 9), np.linspace(0, HEIGHT, 7))
+    pixels = np.column_stack([us.ravel(), vs.ravel()])
+    rotations = np.stack([
+        geometry.camera_to_world_rotation(
+            geometry.GimbalAngles(*rng.uniform([-5, -80, 0], [5, -50, 360]))
+        )
+        for _ in range(len(pixels))
+    ])
+    positions = rng.uniform([-50, -50, 20], [50, 50, 120], size=(len(pixels), 3))
+    k_inv = _k_inv()
+    batch = geometry.pixels_to_ground(np.asfortranarray(pixels), positions, rotations, k_inv)
+    scalar = np.stack(
+        [geometry.pixel_to_ground(p, c, r, k_inv) for p, c, r in zip(pixels, positions, rotations, strict=True)]
+    )
+    assert (batch == scalar).all()
+
+
 def test_batch_projection_error_carries_first_failing_row_and_scalar_message() -> None:
     rotation = _rotation(0.0, 0.0)
     k_inv = _k_inv()

@@ -104,9 +104,14 @@ def _require_height_above_ground(camera_position: NDArray[np.float64], ground_z:
 def _ray_directions(
     pixels: NDArray[np.float64], rotations: NDArray[np.float64], k_inv: NDArray[np.float64]
 ) -> NDArray[np.float64]:
-    """ENU ray directions (n, 3) for pixels (n, 2) and rotations (n, 3, 3), same operations for any n."""
-    homogeneous = np.column_stack([pixels, np.ones(len(pixels))])
-    return np.einsum('nij,nj->ni', rotations @ k_inv, homogeneous)
+    """
+    ENU ray directions (n, 3) for pixels (n, 2) and rotations (n, 3, 3).
+
+    Elementwise products and sums only (no reduction), so each row's result is identical for
+    any n and any memory layout of pixels. The homogeneous 1 multiplies exactly and is dropped.
+    """
+    m = rotations @ k_inv
+    return m[:, :, 0] * pixels[:, 0, None] + m[:, :, 1] * pixels[:, 1, None] + m[:, :, 2]
 
 
 def pixel_to_ground(

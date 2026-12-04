@@ -9,6 +9,7 @@ import numbers
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 from .errors import DataLoadError
 from .schema import DRONE_LOG_SCHEMA, IMAGE_TRACKS_SCHEMA
@@ -108,7 +109,7 @@ def prepare_image_tracks(image_tracks_df: pd.DataFrame, video_num_frames: int) -
             f"the video's frames 0..{video_num_frames - 1}"
         )
     previous_frames = _previous_frame_of_target(tracks['id'], frames)
-    not_increasing = (~np.isnan(previous_frames)) & (frames <= previous_frames)
+    not_increasing = frames <= previous_frames
     if not_increasing.any():
         first = int(np.flatnonzero(not_increasing)[0])
         raise DataLoadError(
@@ -118,7 +119,7 @@ def prepare_image_tracks(image_tracks_df: pd.DataFrame, video_num_frames: int) -
     return tracks
 
 
-def _previous_frame_of_target(target_ids: pd.Series, frames: np.ndarray) -> np.ndarray:
+def _previous_frame_of_target(target_ids: pd.Series, frames: NDArray[np.int64]) -> NDArray[np.float64]:
     """Frame of the previous row of the same target (NaN for a target's first row)."""
     return pd.Series(frames, index=target_ids.index).groupby(target_ids, sort=False).shift(1).to_numpy(dtype=np.float64)
 
