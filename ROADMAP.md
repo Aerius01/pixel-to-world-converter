@@ -60,7 +60,7 @@ MarlinTracking at `bb460dc` (`david-rework`) passes the flight log to the conver
   - Consumer env: `timeout 1800 $M/python -m pytest tests -q`
 - **Sample data** (read-only, never write there): `~/Desktop/01-Marlin-Tracking/matt-data/Moderndataset_stat_mob/`
   - `corrected_flight_logs/<flight>.csv`: 14 Litchi logs, ~10 Hz, ~20 s each (BB65_stat_s1 78 s with a gap; BB36_statmob_sm1 and BB45_stat_s1 have repeated timestamps). Row 0 = video frame 0.
-  - `video_clips/<flight>.MOV`: 3840x2160, 50 fps (BB45: 900 frames).
+  - `video_clips/<flight>.MOV` (verified with cv2, Phase 1): BB36_mob_m1 and BB42_statmob_sm1 2720x1530 @ 59.94 fps; BB45_stat_s1 3840x2160 @ 50 fps (900 frames); all others 4096x2160 @ 59.94 fps (~1190-1257 frames). Always read size/fps/frame count from the video.
   - `corrected_combined_predictions/<flight>_frame00000--0001_dtc_converted<flight>_frame00000--0001_predictions.csv`: human-corrected pixel tracks, columns `filename,frame,id,label,score,x,y,angle`.
   - `processed_tracks/{world_coordinates,preferred_format,trajectory_plots}/`: February 2026 outputs delivered to the scientists (world CSV columns as today's converter output). `processed_tracks_inhouse/` is an older vendored-converter set (extra `vel_pixel_pos_*` columns); not a comparison baseline.
   - Flights: BB36_mob_m1, BB36_statmob_sm1, BB42_statmob_sm1, BB45_stat_s1, BB58_mob_m1, BB58_stat_s1, BB58_stat_s2, BB64_mob_m1 (pitch -76), BB65_mob_m1, BB65_mob_m2, BB65_mob_m3, BB65_stat_s1, BB69_stat_s1, BB69_stat_s2.
@@ -199,6 +199,7 @@ Phase 3 gate: as above; push `david-rework` only with the user's go-ahead.
 - Phase 0 → 1, lint before WP 1.3: `[tool.ruff]` config only lands in WP 1.3 (wave 2), so wave-1 "lint clean" means `$D/ruff check --select E,F,W,I,UP,B --line-length 120 --target-version py310 <paths>`. At `c1be07a` that reports 25 pre-existing errors in the package (11 I001, 6 B904, 5 UP006, W293, UP035, B028); WP 1.1 owns the package and clears them.
 - Phase 0 → 1, gitignore: `.gitignore` ignores `*.csv` and `data/`. WP 1.2 builds synthetic logs and tracks in code or under `tmp_path`; it must not rely on committed CSV fixtures (it does not own `.gitignore`).
 - Phase 0 → 1, dev extra: `pyproject.toml` `dev` currently lists `pytest`, `ruff`, `black`, `flake8`; WP 1.3 drops black and flake8 (D18).
+- Phase 1 → 3: MarlinTracking `marlin_pipeline/conversion/outlines.py:_project` accepts homogeneous `w` of either sign. With 2.0.0 homographies valid ground pixels have `w < 0`; WP 3.1 must require `w < -tol` (all-positive means the outline is above the horizon) and own that fix.
 - Phase 1 → 2: before `41f28c0` can be imported for WP 2.2, create its worktree outside the repo tree (e.g. in the scratchpad) and pass its path.
 
 ## Outcomes
@@ -217,3 +218,12 @@ Orchestrator only, on `main`, nothing pushed.
 - `gps-converter-env`: converter installed editable with `[dev]`; import resolves to the main checkout; ruff 0.17.6, pytest 9.2.0.
 - Baseline facts re-verified: env versions as listed under Environments (both envs; `marlin-tracking` has converter 1.0.0 and pytest 9.2.0); 14 logs and 14 videos in the sample folder; worktree base and `CLAUDE.md` loading checked with a probe agent (see carry-over notes).
 - No grill: Phase 0 had no open decisions.
+
+### Phase 1: One frame (in progress)
+
+Base `0d4d4bf` (grill decisions G1-G6 recorded). Jev model check agreed with all WP models.
+
+- Wave 1: WP 1.1 integrated as `da5798c` (reviewed; orchestrator re-ran: import, grep, lint clean; BB58 nadir centre vs drone median 0.058 m / max 0.281 m (axes swapped: 4.67 m); synthetic tilt pitch -76 yaw 0 -> 4.987 m N, yaw 90 -> 4.987 m E, pitch -60 yaw 45 -> 8.165/8.165). WP 1.1 worktree and branch removed. WP 1.2 (test suite, branch `wf-1.2`) was still running when this note was written; if its worktree `.claude/worktrees/agent-*` holds a `wf-1.2` commit, review and cherry-pick it; otherwise respawn WP 1.2 from base `da5798c`'s parent `0d4d4bf` brief (it must be written from the contract, not from 1.1's code).
+- Pending fix (fresh Sonnet fixer, prefix `[WF 1.1]`, file `pixel_to_world_converter/projection/homography.py`): `project_bbox` must raise `ProjectionError` (not `ValueError`) when any corner's `w > -RAY_PARALLEL_TOLERANCE`; today a box entirely above the horizon (all `w > 0`) silently returns points behind the camera. Can run in parallel with WP 1.3 (wave 2).
+- Then wave 2 (WP 1.3), gate review stages A-D, phase gate.
+
