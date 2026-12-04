@@ -44,6 +44,12 @@ dev = [
 Homepage = "https://github.com/Aerius01/pixel-to-world-converter"
 Repository = "https://github.com/Aerius01/pixel-to-world-converter"
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "data: needs the read-only sample flights (PTW_SAMPLE_DATA, see tests/conftest.py)",
+]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["pixel_to_world_converter*"]
