@@ -162,6 +162,11 @@ Phase 1 gate: lint clean; fast and data tests green in `gps-converter-env`; full
 
 Branch `wf-2-validation` off `main` after the Phase 1 merge.
 
+Open for the Phase 2 grill (from Phase 1):
+
+- The frame-gap velocity fix (carry-over "Phase 1 → 2", user decision): add a wave-2 WP after WP 2.2 (trajectory velocity divides by the real frame gap; window and clamp unchanged), bundled with the deferred `trajectory.py` rewrite (pure `step_velocities` / `trailing_mean`, drop `POSITION_BUFFER_SIZE`, batched projection via a vectorised `pixel_to_ground` helper, ~32 ms per flight). Decide how the report shows its effect (separate section, or a second "after" column).
+- The test suite since Phase 1 has 212 tests; the nadir data test asserts a 0.12 m median (tighter than the 0.5 m in WP 1.2's text).
+
 #### WP 2.1: Optical-flow validation
 
 - **Model:** Opus. **Wave:** 1.
@@ -221,7 +226,7 @@ Orchestrator only, on `main`, nothing pushed.
 - Baseline facts re-verified: env versions as listed under Environments (both envs; `marlin-tracking` has converter 1.0.0 and pytest 9.2.0); 14 logs and 14 videos in the sample folder; worktree base and `CLAUDE.md` loading checked with a probe agent (see carry-over notes).
 - No grill: Phase 0 had no open decisions.
 
-### Phase 1: One frame (in progress)
+### Phase 1: One frame (2026-12-04)
 
 Base `0d4d4bf` (grill decisions G1-G6 recorded). Jev model check agreed with all WP models.
 
@@ -236,5 +241,8 @@ Base `0d4d4bf` (grill decisions G1-G6 recorded). Jev model check agreed with all
 - Gate stage C (diff `0d4d4bf..b86aba1`): one defect, F1: drone-log validation only checked velocity columns, so a NaN in latitude/longitude/altitude/gimbal/time or a time column going backwards gave NaN or misaligned output silently (NaN passed the D6/G2 comparisons). Fixed in `42193b9` [WF 1.1] (Sonnet; Jev `table=opus substance=0.01 reach=0.92`, kept Sonnet with the bitwise check): log rejects empty/missing/decreasing time (repeated timestamps allowed); NaN-safe ground checks; track table rejects missing id/x/y/frame and fractional frames; `estimate_camera_poses` rejects fps <= 0 or 0 frames; tracks prepared and labelled once (~20% faster). Orchestrator re-ran: 14 flights bit-identical, 196 tests green in both envs, lint clean. Dropped: vectorised rotation/homography builds (F5/F6, ~17 ms per build, less readable), double validation (F7). Deferred to the trajectory rewrite: batched projection (F3, ~32 ms per flight).
 - Open, for the user at phase end: logs that do not cover the whole video (BB65_mob_m1, BB69_stat_s1 end ~0.9 s early; BB36_statmob_sm1, BB45_stat_s1 have frame-to-row gaps up to 1.9 s) are bridged by Kalman prediction with no warning; a hard check would reject real sample flights.
 - Gate stage D round 1 (diff `0d4d4bf..42193b9`, blind): one low defect (time-decrease message printed epoch-ms with `:g`, so different times read `1.7e+12 then 1.7e+12`); 17 of 19 reviewer mutants caught. Fixed with accepted hardening in `b125e85` [WF 1.1] (Sonnet): `validation.validate_video_metadata` (finite fps > 0, frames/width/height >= 1) first in both pipeline functions and in `estimate_camera_poses`; non-numeric/infinite track and log values rejected; `project_bbox`/`build_frame_homographies` docstrings say H must not be rescaled by a negative factor (`H / H[2, 2]` flips w); species majority-vote test; tighter matches; schema-importing test moved to `tests/test_schema.py` (G5). Orchestrator re-ran: 14 flights bit-identical, 208 tests green in both envs, lint clean. Dropped: a test for the `has_measurement` gating (1.x behaviour, D7).
-- Gate stage D round 2 running (diff `0d4d4bf..b125e85`, blind).
+- Gate stage D round 2 (diff `0d4d4bf..b125e85`, blind): no defect; stage D closed. Hardening fixed in `0da58b7` [WF 1.1] (video metadata type checks: float frame count, non-real fps, fractional size raise `DataLoadError`) and `1d47a9c` [WF 1.2] (D2 data test now uses the package's `log_velocities_enu`; East/North swap fails it).
+- User decision (gate D): a drone log that does not cover the whole video is NOT rejected; documented in `estimate_camera_poses` and the README (frames without a log row within one frame time are Kalman-predicted, no warning).
+- **Phase gate at `1d47a9c`: green.** Lint clean; 210 fast + 2 data tests green in `gps-converter-env`; 212 green in `marlin-tracking`; `__version__` 2.0.0; outputs on the 14 sample flights bit-identical to the post-refactor baseline (158,563 rows, 16,648 homographies). Commits on `wf-1-frame` since `0d4d4bf`: WP 1.1 `da5798c`, WP 1.2 `2465a5d`, WP 1.3 `fe72ab2`, fixes `1c04da9 9f9c770 1bb5752 bd0f6c7 d74371e 3876cff b86aba1 42193b9 b125e85 0da58b7 1d47a9c`, plus orchestrator roadmap commits.
+- Lessons: (1) a fixer's new test can be blind to the bug it targets (the 30 fps test at constant velocity); mutate the code yourself before accepting a "this test catches X" claim. (2) Running a docs WP and a behaviour fix in parallel left the docs stale; give docs the last wave or a follow-up fixer. (3) A bitwise 14-flight output comparison made every refactor and validation fix cheap to accept. (4) Jev's fixer-model table said `opus` for every multi-file fix purely on reach (substance <= 0.02); Sonnet handled all of them first time.
 
