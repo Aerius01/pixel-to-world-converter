@@ -37,7 +37,7 @@ def project_bbox(cx: float, cy: float, w: float, h: float, H: NDArray[np.float64
     corners_h = np.column_stack([corners, np.ones(4)])
     world_h = (H @ corners_h.T).T
     denominators = world_h[:, 2]
-    if np.any(denominators > -RAY_PARALLEL_TOLERANCE):
+    if not np.all(denominators < -RAY_PARALLEL_TOLERANCE):
         raise ProjectionError(
             f"Bounding box (cx={cx}, cy={cy}, w={w}, h={h}) does not lie entirely on the ground in front of "
             f"the camera: corner homogeneous w values are {denominators.tolist()}, all must be below "

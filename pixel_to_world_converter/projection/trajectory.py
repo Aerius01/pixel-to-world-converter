@@ -189,7 +189,7 @@ def prepare_pixel_tracks(target_df: pd.DataFrame) -> pd.DataFrame:
     return tracks_df
 
 
-def extract_species_label(target_rows: pd.DataFrame) -> str:
-    """Most common label of a target (majority vote), or "Unknown" when there is none."""
-    mode_result = target_rows['label'].mode()
+def extract_species_label(labels: pd.Series) -> str:
+    """Most common label of a target's labels (majority vote), or "Unknown" when there is none."""
+    mode_result = labels.mode()
     return str(mode_result.iloc[0]) if len(mode_result) > 0 else "Unknown"

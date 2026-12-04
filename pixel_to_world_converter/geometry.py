@@ -14,7 +14,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from .config import CONVERSION_FACTOR, FOCAL_LENGTH, RAY_PARALLEL_TOLERANCE, SENSOR_WIDTH
-from .errors import ProjectionError
+from .errors import DataLoadError, ProjectionError
 from .pose_estimation.smoothing import smoothed_positions
 from .preprocessing import align_frames_to_sensors, log_positions_enu, log_velocities_enu
 from .validation import prepare_drone_log
@@ -93,7 +93,7 @@ def intrinsic_matrix(video_width: int, video_height: int) -> NDArray[np.float64]
 
 def _require_height_above_ground(camera_position: NDArray[np.float64], ground_z: float) -> float:
     height = float(camera_position[2] - ground_z)
-    if height <= 0:
+    if not height > 0:
         raise ProjectionError(
             f"Camera is not above the ground plane: camera z {camera_position[2]:.3f} m, "
             f"ground_z {ground_z:.3f} m, height {height:.3f} m"
@@ -116,7 +116,7 @@ def pixel_to_ground(
     """
     height = _require_height_above_ground(camera_position, ground_z)
     direction = rotation @ k_inv @ np.array([pixel[0], pixel[1], 1.0])
-    if direction[2] > -RAY_PARALLEL_TOLERANCE:
+    if not direction[2] < -RAY_PARALLEL_TOLERANCE:
         raise ProjectionError(
             f"Ray through pixel ({pixel[0]}, {pixel[1]}) does not hit the ground plane in front of the "
             f"camera (ray direction ENU {np.array2string(direction, precision=4)})"
@@ -155,8 +155,13 @@ def estimate_camera_poses(sensor_data_df: pd.DataFrame, video_fps: float, video_
 
     Raises:
         DataLoadError: If the drone log lacks required columns, has non-numeric values
-            in them, or velocity values are missing.
+            in them, or have missing values, or the video frame rate or frame count is not positive.
     """
+    if not video_fps > 0 or video_num_frames < 1:
+        raise DataLoadError(
+            f"Invalid video metadata: video_fps must be > 0 and video_num_frames >= 1, "
+            f"got video_fps={video_fps} and video_num_frames={video_num_frames}"
+        )
     sensor_data_df = prepare_drone_log(sensor_data_df)
 
     # Stage 1: nearest sensor row per frame

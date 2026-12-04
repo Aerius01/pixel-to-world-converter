@@ -362,3 +362,82 @@ def test_tracks_without_rows_give_empty_table_with_output_columns() -> None:
     result = _convert(tracks, flight)
     assert result.empty
     assert list(result.columns) == WORLD_TRAJECTORY_SCHEMA.get_output_columns()
+
+
+# ---- Input validation: missing or inconsistent values are rejected, never propagated -----------------------------
+
+LOG_COLUMNS_NEEDING_VALUES = [
+    "latitude",
+    "longitude",
+    "altitude(m)",
+    "time(millisecond)",
+    "gimbalPitchRaw",
+    "gimbalRollRaw",
+    "gimbalYawRaw",
+]
+
+
+def _log_with_nan(column: str) -> pd.DataFrame:
+    log = flight_log(_hover(NADIR))
+    log.loc[10, column] = np.nan
+    return log
+
+
+@pytest.mark.parametrize("column", LOG_COLUMNS_NEEDING_VALUES)
+def test_drone_log_with_missing_value_raises_data_load_error(column: str) -> None:
+    flight = _hover(NADIR)
+    tracks = _fixed_pixel_tracks([CENTRE], len(flight.times_s))
+    with pytest.raises(ptw.DataLoadError, match=column.replace("(", r"\(").replace(")", r"\)")):
+        ptw.convert_pixel_to_world(tracks, _log_with_nan(column), FPS, WIDTH, HEIGHT, len(flight.times_s))
+
+
+def test_homographies_with_missing_log_value_raise_data_load_error() -> None:
+    flight = _hover(NADIR)
+    with pytest.raises(ptw.DataLoadError, match="latitude"):
+        ptw.build_frame_homographies(_log_with_nan("latitude"), FPS, WIDTH, HEIGHT, len(flight.times_s))
+
+
+def test_drone_log_without_rows_raises_data_load_error() -> None:
+    flight = _hover(NADIR)
+    with pytest.raises(ptw.DataLoadError, match="no rows"):
+        ptw.build_frame_homographies(flight_log(flight).iloc[0:0], FPS, WIDTH, HEIGHT, len(flight.times_s))
+
+
+def test_log_time_going_backwards_raises_data_load_error() -> None:
+    flight = _hover(NADIR)
+    log = flight_log(flight)
+    column = log.columns.get_loc("time(millisecond)")
+    log.iloc[[20, 21], column] = log.iloc[[21, 20], column].to_numpy()
+    with pytest.raises(ptw.DataLoadError, match="row 21"):
+        ptw.build_frame_homographies(log, FPS, WIDTH, HEIGHT, len(flight.times_s))
+
+
+def test_log_with_repeated_timestamp_is_accepted() -> None:
+    flight = _hover(NADIR)
+    log = flight_log(flight)
+    log.loc[21, "time(millisecond)"] = log.loc[20, "time(millisecond)"]
+    homographies = ptw.build_frame_homographies(log, FPS, WIDTH, HEIGHT, len(flight.times_s))
+    assert np.isfinite(homographies).all()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [("id", np.nan), ("x", np.nan), ("frame", 5.5)],
+    ids=["nan-id", "nan-x", "fractional-frame"],
+)
+def test_bad_track_value_raises_data_load_error(column: str, value: float) -> None:
+    flight = _hover(NADIR)
+    tracks = _fixed_pixel_tracks([CENTRE], len(flight.times_s))
+    tracks[column] = tracks[column].astype(float)
+    tracks.loc[3, column] = value
+    with pytest.raises(ptw.DataLoadError, match=column):
+        _convert(tracks, flight)
+
+
+@pytest.mark.parametrize(
+    ("fps", "n_frames"), [(0.0, 10), (FPS, 0)], ids=["zero-fps", "zero-frames"]
+)
+def test_invalid_video_metadata_raises_data_load_error(fps: float, n_frames: int) -> None:
+    flight = _hover(NADIR)
+    with pytest.raises(ptw.DataLoadError, match="video"):
+        ptw.build_frame_homographies(flight_log(flight), fps, WIDTH, HEIGHT, n_frames)

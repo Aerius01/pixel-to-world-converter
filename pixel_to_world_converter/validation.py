@@ -32,12 +32,27 @@ def prepare_image_tracks(image_tracks_df: pd.DataFrame, video_num_frames: int) -
         pd.DataFrame: The required columns only, indexed from 0
 
     Raises:
-        DataLoadError: If required columns are missing, or a track frame is outside
+        DataLoadError: If required columns are missing, id, x, y or frame has missing
+            values, a frame is not a whole number, or a track frame is outside
             0..video_num_frames - 1
     """
     _require_columns(image_tracks_df, IMAGE_TRACKS_SCHEMA, "Image tracks")
     tracks = image_tracks_df[IMAGE_TRACKS_SCHEMA.get_required_columns()].reset_index(drop=True)
-    frames = tracks['frame'].to_numpy().astype(int)
+    for column in ('id', 'x', 'y', 'frame'):
+        missing = tracks[column].isna().to_numpy()
+        if missing.any():
+            raise DataLoadError(
+                f"Image tracks have {int(missing.sum())} missing values in column '{column}' "
+                f"(first at row {int(np.flatnonzero(missing)[0])}); id, x, y and frame must be filled in every row"
+            )
+    raw_frames = tracks['frame'].to_numpy(dtype=np.float64)
+    fractional = raw_frames != np.floor(raw_frames)
+    if fractional.any():
+        first = int(np.flatnonzero(fractional)[0])
+        raise DataLoadError(
+            f"Target {tracks['id'].iloc[first]}: track frame {raw_frames[first]} is not a whole number"
+        )
+    frames = raw_frames.astype(np.int64)
     outside = (frames < 0) | (frames >= video_num_frames)
     if outside.any():
         first = int(np.flatnonzero(outside)[0])
@@ -62,8 +77,8 @@ def prepare_drone_log(sensor_data_df):
         pd.DataFrame: The required columns as floats, indexed from 0
 
     Raises:
-        DataLoadError: If required columns are missing, are not numeric, or a
-            velocity column has missing values
+        DataLoadError: If required columns are missing or not numeric, the log has no
+            rows or missing values, or the time column decreases
     """
     _require_columns(sensor_data_df, DRONE_LOG_SCHEMA, "Drone log")
     try:
@@ -73,12 +88,21 @@ def prepare_drone_log(sensor_data_df):
     except (TypeError, ValueError) as e:
         raise DataLoadError(f"Drone log has non-numeric values in a required column: {e}") from e
 
-    velocity_columns = [DRONE_LOG_SCHEMA.vel_x_col, DRONE_LOG_SCHEMA.vel_y_col, DRONE_LOG_SCHEMA.vel_z_col]
-    for col in velocity_columns:
-        if prepared[col].isna().any():
-            missing_count = prepared[col].isna().sum()
-            raise DataLoadError(
-                f"Drone log contains {missing_count} missing values in {col}. "
-                f"All velocity measurements are required for GPS conversion."
-            )
+    if prepared.empty:
+        raise DataLoadError("Drone log has no rows")
+    missing_counts = prepared.isna().sum()
+    missing_counts = missing_counts[missing_counts > 0]
+    if not missing_counts.empty:
+        details = ", ".join(f"{column}: {count}" for column, count in missing_counts.items())
+        raise DataLoadError(
+            f"Drone log has missing values ({details}); every required column must be filled in every row"
+        )
+    times = prepared[DRONE_LOG_SCHEMA.time_col].to_numpy()
+    backwards = np.flatnonzero(np.diff(times) < 0)
+    if backwards.size:
+        row = int(backwards[0]) + 1
+        raise DataLoadError(
+            f"Drone log {DRONE_LOG_SCHEMA.time_col} decreases at row {row}: "
+            f"{times[row - 1]:g} then {times[row]:g}; times must not go backwards"
+        )
     return prepared

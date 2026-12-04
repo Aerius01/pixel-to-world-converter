@@ -54,8 +54,9 @@ def convert_pixel_to_world(
 
     Raises:
         DataLoadError: If a table lacks required columns, the drone log has
-            non-numeric values in them, or velocity values are missing, or a
-            track frame is outside 0..video_num_frames - 1
+            non-numeric or missing values in them or decreasing times, the
+            tracks have missing id/x/y/frame or fractional frames, a track frame is outside
+            0..video_num_frames - 1, or the video frame rate or frame count is not positive
         ProjectionError: If a detection cannot be projected onto the sea plane
             (the message names the target, frame and pixel); the conversion is aborted
     """
@@ -66,11 +67,11 @@ def convert_pixel_to_world(
     k_inv = np.linalg.inv(intrinsic_matrix(video_width, video_height))
     processor = TrajectoryProcessor(poses=poses, k_inv=k_inv, video_fps=video_fps, origin=enu_origin(sensor_data_df))
 
+    pixel_tracks = prepare_pixel_tracks(image_tracks_df)
+    species_labels = image_tracks_df.groupby('id', sort=False)['label'].agg(extract_species_label)
     records = []
-    for target_id, target_rows in image_tracks_df.groupby('id', sort=False):
-        records.extend(processor.process_target(
-            target_id, prepare_pixel_tracks(target_rows), extract_species_label(target_rows)
-        ))
+    for target_id, target_pixels in pixel_tracks.groupby(image_tracks_df['id'], sort=False):
+        records.extend(processor.process_target(target_id, target_pixels, species_labels[target_id]))
     return pd.DataFrame(records, columns=WORLD_TRAJECTORY_SCHEMA.get_output_columns())
 
 
@@ -101,7 +102,8 @@ def build_frame_homographies(
 
     Raises:
         DataLoadError: If the drone log lacks required columns, has non-numeric
-            values in them, or velocity values are missing
+            values or missing values in them, times that decrease, or the video frame
+            rate or frame count is not positive
         ProjectionError: If the camera is not above ground_z in some frame
     """
     poses = estimate_camera_poses(sensor_data_df, video_fps, video_num_frames)
