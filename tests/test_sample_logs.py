@@ -20,10 +20,10 @@ pytestmark = pytest.mark.data
 MOVING_SPEED_MPS = 2.0  # a flight whose logged horizontal speed reaches this counts as moving
 MIN_CORRELATION = 0.7
 NADIR_TOLERANCE_DEG = 0.5
-CENTRE_MEDIAN_TOLERANCE_M = 0.5
+# The roadmap asked for 0.5 m, but that cannot catch the velocity bugs below, so this is tighter.
 # Per-flight medians measured on the sample flights: correct code 0.023-0.067 m; velocity negated up to 0.40 m,
-# East/North velocity swapped up to 0.26 m, velocity zeroed up to 0.18 m. The roadmap's 0.5 m cannot see those.
-CENTRE_MEDIAN_TIGHT_TOLERANCE_M = 0.12
+# East/North velocity swapped up to 0.26 m, velocity zeroed up to 0.18 m.
+CENTRE_MEDIAN_TOLERANCE_M = 0.12
 
 
 @dataclass(frozen=True)
@@ -113,9 +113,8 @@ def test_nadir_image_centre_tracks_drone_gps(flights: list[SampleFlight], sample
         )
         errors = np.linalg.norm(result[["avg_pos_x", "avg_pos_y"]].to_numpy(dtype=float) - drone, axis=1)
         median = float(np.median(errors))
-        failed = failed or not (median < CENTRE_MEDIAN_TOLERANCE_M and median < CENTRE_MEDIAN_TIGHT_TOLERANCE_M)
+        failed = failed or median >= CENTRE_MEDIAN_TOLERANCE_M
         report.append(
-            f"{flight.name}: median {median:.3f} m (limits {CENTRE_MEDIAN_TOLERANCE_M} m and "
-            f"{CENTRE_MEDIAN_TIGHT_TOLERANCE_M} m), max {errors.max():.2f} m"
+            f"{flight.name}: median {median:.3f} m (limit {CENTRE_MEDIAN_TOLERANCE_M} m), max {errors.max():.2f} m"
         )
     assert not failed, "image centre is not at the drone on straight-down flights: " + "; ".join(report)
