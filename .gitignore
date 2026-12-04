@@ -75,3 +75,5 @@ dmypy.json
 output/
 data/
 testing/
+# Claude Code local settings
+.claude/
