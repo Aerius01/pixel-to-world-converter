@@ -15,9 +15,16 @@ DEFAULT_RELATIVE_TO_REPO = Path("..") / "01-Marlin-Tracking" / "matt-data" / "Mo
 def _main_checkout() -> Path:
     """Main checkout of this repository, also when the tests run from a git worktree."""
     here = Path(__file__).resolve().parent
-    common_dir = subprocess.run(
-        ["git", "rev-parse", "--git-common-dir"], cwd=here, check=True, capture_output=True, text=True
-    ).stdout.strip()
+    try:
+        common_dir = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"], cwd=here, check=True, capture_output=True, text=True
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError) as error:
+        pytest.fail(
+            f"Could not locate the main checkout to find the sample data ({error!r}). "
+            f"Set {SAMPLE_DATA_ENV} to the Moderndataset_stat_mob folder.",
+            pytrace=False,
+        )
     return (here / common_dir).resolve().parent
 
 

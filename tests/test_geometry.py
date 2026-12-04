@@ -124,7 +124,7 @@ def test_camera_not_above_ground_raises_in_both_functions(camera_z: float, groun
     camera = np.array([0.0, 0.0, camera_z])
     rotation = _rotation(-90.0, 0.0)
     centre = np.array([WIDTH / 2.0, HEIGHT / 2.0])
-    with pytest.raises(ProjectionError, match=r"\d"):
+    with pytest.raises(ProjectionError, match=r"height -?\d+(\.\d+)? m"):
         geometry.pixel_to_ground(centre, camera, rotation, _k_inv(), ground_z)
-    with pytest.raises(ProjectionError, match=r"\d"):
+    with pytest.raises(ProjectionError, match=r"height -?\d+(\.\d+)? m"):
         geometry.ground_homography(camera, rotation, _k_inv(), ground_z)
