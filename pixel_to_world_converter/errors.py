@@ -19,3 +19,11 @@ class DataLoadError(PixelToWorldError):
 
 class ProjectionError(PixelToWorldError):
     """Raised when a pixel cannot be projected onto the ground plane (camera not above it, or ray misses it)."""
+
+
+class BatchProjectionError(ProjectionError):
+    """Raised by pixels_to_ground; `row` is the first failing row of the batch."""
+
+    def __init__(self, row: int, message: str) -> None:
+        super().__init__(message)
+        self.row: int = row

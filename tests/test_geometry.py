@@ -10,6 +10,7 @@ from numpy.typing import NDArray
 from ptw_reference import Gimbal, project_to_pixel, ray_to_ground, reference_intrinsics, reference_rotation
 
 from pixel_to_world_converter import PixelToWorldError, ProjectionError, geometry
+from pixel_to_world_converter.errors import BatchProjectionError
 
 WIDTH = 1920
 HEIGHT = 1080
@@ -143,3 +144,36 @@ def test_batch_projection_equals_scalar_exactly(pitch: float, yaw: float, roll: 
     batch = geometry.pixels_to_ground(pixels, cameras, np.tile(rotation, (len(pixels), 1, 1)), k_inv)
     scalar = np.stack([geometry.pixel_to_ground(p, CAMERA, rotation, k_inv) for p in pixels])
     assert (batch == scalar).all()
+
+
+def test_batch_projection_equals_scalar_exactly_with_a_pose_per_row() -> None:
+    rng = np.random.default_rng(1)
+    us, vs = np.meshgrid(np.linspace(0, WIDTH, 9), np.linspace(0, HEIGHT, 7))
+    pixels = np.column_stack([us.ravel(), vs.ravel()])
+    rotations = np.stack([
+        geometry.camera_to_world_rotation(
+            geometry.GimbalAngles(*rng.uniform([-5, -80, 0], [5, -50, 360]))
+        )
+        for _ in range(len(pixels))
+    ])
+    positions = rng.uniform([-50, -50, 20], [50, 50, 120], size=(len(pixels), 3))
+    k_inv = _k_inv()
+    batch = geometry.pixels_to_ground(pixels, positions, rotations, k_inv)
+    scalar = np.stack(
+        [geometry.pixel_to_ground(p, c, r, k_inv) for p, c, r in zip(pixels, positions, rotations, strict=True)]
+    )
+    assert (batch == scalar).all()
+
+
+def test_batch_projection_error_carries_first_failing_row_and_scalar_message() -> None:
+    rotation = _rotation(0.0, 0.0)
+    k_inv = _k_inv()
+    pixels = np.array([[2048.0, 1500.0], [2048.0, 0.0], [2048.0, 0.0]])  # below the horizon, then above it twice
+    cameras = np.tile([0.0, 0.0, 20.0], (3, 1))
+    rotations = np.tile(rotation, (3, 1, 1))
+    with pytest.raises(ProjectionError) as caught:
+        geometry.pixel_to_ground(pixels[1], cameras[1], rotation, k_inv)
+    with pytest.raises(BatchProjectionError) as batch_caught:
+        geometry.pixels_to_ground(pixels, cameras, rotations, k_inv)
+    assert batch_caught.value.row == 1
+    assert str(batch_caught.value) == str(caught.value)

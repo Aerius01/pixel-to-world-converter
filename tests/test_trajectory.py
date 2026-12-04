@@ -14,11 +14,14 @@ from pixel_to_world_converter.geometry import (
     camera_to_world_rotation,
     ground_homography,
     intrinsic_matrix,
-    pixel_to_ground,
-    pixels_to_ground,
 )
 from pixel_to_world_converter.preprocessing import EnuOrigin
-from pixel_to_world_converter.projection.trajectory import TrajectoryProcessor, step_velocities, trailing_mean
+from pixel_to_world_converter.projection.trajectory import (
+    TrajectoryProcessor,
+    detection_velocities,
+    step_velocities,
+    trailing_mean,
+)
 from pixel_to_world_converter.validation import prepare_image_tracks
 
 WIDTH, HEIGHT = 4096, 2160
@@ -79,9 +82,21 @@ def test_last_detection_repeats_previous_mean() -> None:
     assert records[-1]['avg_vel_x'] == records[-2]['avg_vel_x']
 
 
+def test_detection_velocities_single_detection_is_zero() -> None:
+    velocities = detection_velocities(np.array([[3.0, 4.0]]), np.array([5]), 0.1, VELOCITY_BUFFER_SIZE)
+    assert velocities.shape == (1, 2)
+    assert (velocities == 0.0).all()
+
+
+def test_detection_velocities_last_repeats_previous_mean() -> None:
+    positions = np.array([[0.0, 0.0], [1.0, 0.0], [3.0, 0.0]])
+    velocities = detection_velocities(positions, np.array([0, 1, 2]), 1.0, 2)
+    np.testing.assert_allclose(velocities, [[1.0, 0.0], [1.5, 0.0], [1.5, 0.0]])
+
+
 @pytest.mark.parametrize("window", [1, 3, VELOCITY_BUFFER_SIZE])
 def test_trailing_mean_equals_naive_loop(window: int) -> None:
-    values = np.random.default_rng(0).normal(size=(150, 3))
+    values = np.random.default_rng(0).normal(size=(150, 2))
     expected = np.stack([values[max(0, j - window + 1): j + 1].mean(axis=0) for j in range(len(values))])
     np.testing.assert_allclose(trailing_mean(values, window), expected, atol=1e-12)
 
@@ -90,33 +105,10 @@ def test_step_velocities_divide_by_real_gap_and_clamp() -> None:
     positions = np.array([[0.0, 0.0], [1.0, 0.0], [7.0, 0.0], [7.0, 100.0]])
     frames = np.array([0, 1, 7, 8])
     velocities = step_velocities(positions, frames, time_per_frame_s=1.0)
-    assert velocities.shape == (3, 3)
-    np.testing.assert_allclose(velocities[0], [1.0, 0.0, 0.0])
-    np.testing.assert_allclose(velocities[1], [1.0, 0.0, 0.0])  # 6 m over 6 frames
-    np.testing.assert_allclose(velocities[2], [0.0, MAX_VELOCITY, 0.0])  # 100 m/s clamped, direction kept
-
-
-def test_pixels_to_ground_matches_pixel_to_ground() -> None:
-    rng = np.random.default_rng(1)
-    us, vs = np.meshgrid(np.linspace(0, WIDTH, 9), np.linspace(0, HEIGHT, 7))
-    pixels = np.column_stack([us.ravel(), vs.ravel()])
-    n = len(pixels)
-    rotations = np.stack([
-        camera_to_world_rotation(GimbalAngles(*rng.uniform([-5, -80, 0], [5, -50, 360])))
-        for _ in range(n)
-    ])
-    positions = rng.uniform([-50, -50, 20], [50, 50, 120], size=(n, 3))
-    batched = pixels_to_ground(pixels, positions, rotations, K_INV)
-    single = np.stack([pixel_to_ground(p, c, r, K_INV) for p, c, r in zip(pixels, positions, rotations, strict=True)])
-    np.testing.assert_allclose(batched, single, atol=1e-9)
-
-
-def test_pixels_to_ground_raises_for_pixel_above_horizon() -> None:
-    rotation = camera_to_world_rotation(GimbalAngles(roll_deg=0.0, pitch_deg=0.0, yaw_deg=0.0))
-    pixels = np.array([[2048.0, 1500.0], [2048.0, 0.0]])  # below the horizon, then above it
-    positions = np.tile([0.0, 0.0, HEIGHT_M], (2, 1))
-    with pytest.raises(ProjectionError, match=r"pixel \(2048.0, 0.0\)"):
-        pixels_to_ground(pixels, positions, np.tile(rotation, (2, 1, 1)), K_INV)
+    assert velocities.shape == (3, 2)
+    np.testing.assert_allclose(velocities[0], [1.0, 0.0])
+    np.testing.assert_allclose(velocities[1], [1.0, 0.0])  # 6 m over 6 frames
+    np.testing.assert_allclose(velocities[2], [0.0, MAX_VELOCITY])  # 100 m/s clamped, direction kept
 
 
 def test_projection_error_names_target_and_frame() -> None:

@@ -14,7 +14,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from .config import CONVERSION_FACTOR, FOCAL_LENGTH, RAY_PARALLEL_TOLERANCE, SENSOR_WIDTH
-from .errors import ProjectionError
+from .errors import BatchProjectionError, ProjectionError
 from .pose_estimation.smoothing import smoothed_positions
 from .preprocessing import align_frames_to_sensors, log_positions_enu, log_velocities_enu
 from .validation import prepare_drone_log, validate_video_metadata
@@ -147,8 +147,9 @@ def pixels_to_ground(
     pixel_to_ground row by row.
 
     Raises:
-        ProjectionError: For the first pixel (in row order) whose camera is not above
-            ground_z or whose ray is parallel to the ground or points above the horizon.
+        BatchProjectionError: For the first pixel (in row order) whose camera is not above
+            ground_z or whose ray is parallel to the ground or points above the horizon;
+            its `row` is that pixel's index and its message is the scalar function's.
     """
     heights = camera_positions[:, 2] - ground_z
     directions = _ray_directions(pixels, rotations, k_inv)
@@ -157,8 +158,13 @@ def pixels_to_ground(
         first = int(np.flatnonzero(~valid)[0])
         # Same ray computation as the batch, so the scalar function is expected to raise here;
         # if it does not, raise anyway so rays that miss the plane never yield points.
-        pixel_to_ground(pixels[first], camera_positions[first], rotations[first], k_inv, ground_z)
-        raise ProjectionError(f"Pixel {tuple(pixels[first])} failed the batch ground check but passed the scalar check")
+        try:
+            pixel_to_ground(pixels[first], camera_positions[first], rotations[first], k_inv, ground_z)
+        except ProjectionError as error:
+            raise BatchProjectionError(first, str(error)) from error
+        raise BatchProjectionError(
+            first, f"Pixel {pixels[first].tolist()} failed the batch ground check but passed the scalar check"
+        )
     points = camera_positions + (heights / -directions[:, 2])[:, None] * directions
     points[:, 2] = ground_z
     return points

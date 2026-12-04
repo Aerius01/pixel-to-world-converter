@@ -14,8 +14,8 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from ..config import MAX_VELOCITY, VELOCITY_BUFFER_SIZE
-from ..errors import DataLoadError, ProjectionError
-from ..geometry import CameraPoses, pixel_to_ground, pixels_to_ground
+from ..errors import BatchProjectionError, DataLoadError, ProjectionError
+from ..geometry import CameraPoses, pixels_to_ground
 from ..preprocessing import EnuOrigin
 
 
@@ -48,12 +48,12 @@ def step_velocities(
     the target skipped do not inflate it.
 
     Args:
-        positions: (n, 2) or (n, 3) positions in metres; a missing z is taken as 0
+        positions: (n, 2) East, North positions in metres
         frames: (n,) strictly increasing frame numbers
         time_per_frame_s: Duration of one video frame in seconds
 
     Returns:
-        (n - 1, 3) step velocities in m/s
+        (n - 1, 2) East, North step velocities in m/s
 
     Raises:
         DataLoadError: If frames do not strictly increase.
@@ -62,21 +62,32 @@ def step_velocities(
     if bad.size:
         i = int(bad[0])
         raise DataLoadError(f"Frames must strictly increase, got {frames[i]} followed by {frames[i + 1]}")
-    padded = np.zeros((len(positions), 3))
-    padded[:, : positions.shape[1]] = positions
     durations = np.diff(frames) * time_per_frame_s
-    velocities = np.diff(padded, axis=0) / durations[:, None]
+    velocities = np.diff(positions, axis=0) / durations[:, None]
     speeds = np.linalg.norm(velocities, axis=1)
     scale = np.where(speeds > MAX_VELOCITY, MAX_VELOCITY / np.where(speeds > 0, speeds, 1.0), 1.0)
     return velocities * scale[:, None]
 
 
 def trailing_mean(values: NDArray[np.float64], window: int) -> NDArray[np.float64]:
-    """Mean of values[max(0, j - window + 1) : j + 1] for every row j of (m, 3) values."""
+    """Mean of values[max(0, j - window + 1) : j + 1] for every row j of (m, 2) values."""
     cumulative = np.vstack([np.zeros((1, values.shape[1])), np.cumsum(values, axis=0)])
     ends = np.arange(1, len(values) + 1)
     starts = np.maximum(ends - window, 0)
     return (cumulative[ends] - cumulative[starts]) / (ends - starts)[:, None]
+
+
+def detection_velocities(
+    positions: NDArray[np.float64], frames: NDArray[np.int64], time_per_frame_s: float, window: int
+) -> NDArray[np.float64]:
+    """
+    (n, 2) East, North velocity of each detection: trailing mean over `window` step velocities.
+
+    The velocity at detection i is the mean of the last `window` step velocities up to step i.
+    The last detection adds no step and repeats the previous mean; a single detection gets zeros.
+    """
+    step_means = trailing_mean(step_velocities(positions, frames, time_per_frame_s), window)
+    return np.vstack([step_means, step_means[-1:] if len(step_means) else np.zeros((1, 2))])
 
 
 class TrajectoryProcessor:
@@ -114,14 +125,8 @@ class TrajectoryProcessor:
         rotations = self.poses.rotations[frames]
         try:
             return pixels_to_ground(pixels, positions, rotations, self.k_inv)[:, :2]
-        except ProjectionError:
-            # Error path only: find the first failing detection to name its frame.
-            for pixel, frame, position, rotation in zip(pixels, frames, positions, rotations, strict=True):
-                try:
-                    pixel_to_ground(pixel, position, rotation, self.k_inv)
-                except ProjectionError as error:
-                    raise ProjectionError(f"Target {target_id}, frame {int(frame)}: {error}") from error
-            raise
+        except BatchProjectionError as error:
+            raise ProjectionError(f"Target {target_id}, frame {int(frames[error.row])}: {error}") from error
 
     def process_target(
         self, target_id: Hashable, pixel_tracks: pd.DataFrame, species_label: str
@@ -150,8 +155,7 @@ class TrajectoryProcessor:
         frame_nums = pixel_tracks['frame'].to_numpy()
         positions = self._project(target_id, pixels.astype(np.float64), frame_nums)
 
-        step_means = trailing_mean(step_velocities(positions, frame_nums, self.time_per_frame_s), VELOCITY_BUFFER_SIZE)
-        velocities = np.vstack([step_means, step_means[-1:] if len(step_means) else np.zeros((1, 3))])
+        velocities = detection_velocities(positions, frame_nums, self.time_per_frame_s, VELOCITY_BUFFER_SIZE)
 
         return [
             TrajectoryRecord(
