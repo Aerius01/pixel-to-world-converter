@@ -72,7 +72,7 @@ corners = project_bbox(cx, cy, w, h, H[frame_id])
 
 The `ground_z` parameter specifies the ground plane altitude in meters (default `0.0` = sea level). Adjust this if targets are at a known elevation above sea level.
 
-Homogeneous coordinates: for pixels on the ground in front of the camera the third component `w` of `H @ [u, v, 1]` is negative in 2.0.0, so code that applies `H` itself must not assume `w > 0`. `project_bbox` handles this and raises `ValueError` if a corner is not on the ground in front of the camera.
+Homogeneous coordinates: for pixels on the ground in front of the camera the third component `w` of `H @ [u, v, 1]` is negative in 2.0.0, so code that applies `H` itself must not assume `w > 0`. `project_bbox` handles this and raises `ProjectionError` if a corner is not on the ground in front of the camera.
 
 ## Pipeline Architecture
 
@@ -84,24 +84,23 @@ Maps video frame timestamps to the nearest sensor data timestamps, accounting fo
 ### 2. Forward Kalman Filter
 Estimates camera pose (position + velocity) from noisy GPS and IMU measurements using a constant velocity motion model. The filter predicts future states and corrects them with measurements.
 
-**State Vector:** `[x, y, z, vx, vy, vz]` (position in meters, velocity in m/s)
+**State Vector:** `[x, y, z, vx, vy, vz]` (ENU position in meters, ENU velocity in m/s)
+
+The measurements are the ENU position and the log velocities mapped to ENU as `[velocityY, velocityX, -velocityZ]` (see Coordinate Systems).
 
 ### 3. RTS Smoother (Rauch-Tung-Striebel)
 Performs a backward pass through the Kalman-filtered estimates to refine camera poses using "future knowledge" from the full trajectory. This reduces noise and improves accuracy.
 
-### 4. Camera Extrinsics Computation
-Computes 4x4 transformation matrices for each frame based on:
-- Smoothed camera position from RTS
-- Gimbal angles (roll, pitch, yaw) from sensor logs
-- Drone velocities converted from the log's NED order to ENU (see Coordinate Systems)
+### 4. Camera Orientation
+Builds one 3x3 camera-to-world rotation per frame from the aligned gimbal angles (roll, pitch, yaw) of the sensor log. Each rotation is paired with the RTS-smoothed ENU camera position from stage 3.
 
 ### 5. Pixel-to-World Projection
 Projects 2D pixel coordinates to 3D world coordinates using:
 - Ray-plane intersection (assuming targets are at sea level, z = 0)
 - Camera intrinsic matrix (focal length, sensor size)
-- Camera extrinsic matrices from stage 4
+- Camera position and rotation from stages 3-4
 
-A pixel whose ray does not hit the sea in front of the camera (at or above the horizon, or a camera not above the plane) raises `ProjectionError`. There is no fallback: `convert_pixel_to_world` and `build_frame_homographies` abort and the message names the frame.
+A pixel whose ray does not hit the sea in front of the camera (at or above the horizon, or a camera not above the plane) raises `ProjectionError`. There is no fallback. `convert_pixel_to_world` aborts when a detection's ray misses the sea in front of the camera or the camera is not above the sea, and the message names the target, frame and pixel. `build_frame_homographies` (and `compute_homographies`) raises only when the camera is not above `ground_z` in some frame, and the message names the frame. A homography is defined for every pixel; `project_bbox` rejects corners that are not on the ground.
 
 ## Input Data Requirements
 
@@ -201,7 +200,7 @@ Version 2.0.0 changes output values. Review any code that reads 1.x outputs.
 - **`ProjectionError`:** a pixel whose ray does not hit the sea in front of the camera now raises `ProjectionError` (a `PixelToWorldError`) instead of a silent fallback.
 - **Requirements:** Python 3.10 or newer. `GIMBAL_PITCH_OFFSET` is removed.
 
-Scripts that read `avg_pos_x`, `avg_pos_y` or `angle` from 1.x outputs must swap the two position columns and convert the angle (`angle_new = 90 - bearing`, modulo 360). See `reports/2.0.0-comparison.md` for the before/after comparison.
+Scripts that read 1.x outputs must swap the position columns (`avg_pos_x` / `avg_pos_y`) and the velocity columns (`avg_vel_x` / `avg_vel_y`), and convert the angle as `angle_new = 90 - angle_old`, wrapped to (-180, 180]. See `reports/2.0.0-comparison.md` for the before/after comparison.
 
 ## API Reference
 
@@ -227,7 +226,7 @@ Runs pipeline stages 1–4 on the drone log and returns one 3×3 ground-plane ho
 ---
 
 #### `project_bbox(cx, cy, w, h, H)`
-Projects a single bounding box through a precomputed homography. Raises `ValueError` if a corner does not land on the ground in front of the camera (ray parallel to or straddling the ground plane).
+Projects a single bounding box through a precomputed homography. Raises `ProjectionError` if a corner does not land on the ground in front of the camera (box above or straddling the horizon).
 
 **Parameters:**
 - `cx` (`float`): Bounding box centre x in pixels
