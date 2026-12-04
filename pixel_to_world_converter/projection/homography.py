@@ -4,6 +4,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..config import RAY_PARALLEL_TOLERANCE
+from ..errors import ProjectionError
 
 
 def project_bbox(cx: float, cy: float, w: float, h: float, H: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -22,7 +23,9 @@ def project_bbox(cx: float, cy: float, w: float, h: float, H: NDArray[np.float64
         ordered top-left, top-right, bottom-right, bottom-left
 
     Raises:
-        ValueError: If the corners' rays are parallel to or straddle the ground plane
+        ProjectionError: If any corner does not look down onto the ground in front of the camera
+            (box above or straddling the horizon). Valid corners have w < 0 with homographies from
+            build_frame_homographies / compute_homographies.
     """
     half_w, half_h = w / 2.0, h / 2.0
     corners = np.array([
@@ -34,11 +37,10 @@ def project_bbox(cx: float, cy: float, w: float, h: float, H: NDArray[np.float64
     corners_h = np.column_stack([corners, np.ones(4)])
     world_h = (H @ corners_h.T).T
     denominators = world_h[:, 2]
-    if np.any(np.abs(denominators) < RAY_PARALLEL_TOLERANCE) or not (
-        np.all(denominators > 0) or np.all(denominators < 0)
-    ):
-        raise ValueError(
-            "Degenerate projection: bounding box corners produce rays that are parallel to "
-            "or straddle the ground plane. Check camera orientation."
+    if np.any(denominators > -RAY_PARALLEL_TOLERANCE):
+        raise ProjectionError(
+            f"Bounding box (cx={cx}, cy={cy}, w={w}, h={h}) does not lie entirely on the ground in front of "
+            f"the camera: corner homogeneous w values are {denominators.tolist()}, all must be below "
+            f"-{RAY_PARALLEL_TOLERANCE}."
         )
     return world_h[:, :2] / world_h[:, 2:3]

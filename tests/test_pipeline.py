@@ -286,6 +286,35 @@ def test_project_bbox_maps_corners_through_homography() -> None:
     np.testing.assert_allclose(corners, expected, atol=1e-9)
 
 
+def _corner_ws(homography: NDArray[np.float64], cx: float, cy: float, w: float, h: float) -> NDArray[np.float64]:
+    corners = [(cx - w / 2, cy - h / 2), (cx + w / 2, cy - h / 2), (cx + w / 2, cy + h / 2), (cx - w / 2, cy + h / 2)]
+    return np.array([(homography @ np.array([u, v, 1.0]))[2] for u, v in corners])
+
+
+def test_project_bbox_rejects_box_above_horizon() -> None:
+    homography = _homographies(_hover(Gimbal(roll=0.0, pitch=-10.0, yaw=0.0)))[0]
+    box = (CENTRE[0], 100.0, 100.0, 100.0)
+    assert np.all(_corner_ws(homography, *box) > 0.0)
+    with pytest.raises(ptw.ProjectionError):
+        ptw.project_bbox(*box, homography)
+
+
+def test_project_bbox_rejects_box_straddling_horizon() -> None:
+    homography = _homographies(_hover(Gimbal(roll=0.0, pitch=-10.0, yaw=0.0)))[0]
+    box = (CENTRE[0], 314.0, 100.0, 100.0)
+    ws = _corner_ws(homography, *box)
+    assert np.any(ws > 0.0) and np.any(ws < 0.0)
+    with pytest.raises(ptw.ProjectionError):
+        ptw.project_bbox(*box, homography)
+
+
+def test_project_bbox_accepts_box_below_horizon() -> None:
+    homography = _homographies(_hover(Gimbal(roll=0.0, pitch=-10.0, yaw=0.0)))[0]
+    box = (CENTRE[0], 800.0, 100.0, 100.0)
+    assert np.all(_corner_ws(homography, *box) < 0.0)
+    assert ptw.project_bbox(*box, homography).shape == (4, 2)
+
+
 # ---- Rays that miss the sea abort the conversion (D6, G6) ------------------------------------------------------
 
 
