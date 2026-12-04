@@ -5,6 +5,8 @@ The pipeline functions accept DataFrames directly, so the checks live here rathe
 than in the file-based wrappers: whichever entry point is used, the same checks run.
 """
 
+import numbers
+
 import numpy as np
 import pandas as pd
 
@@ -27,18 +29,29 @@ def validate_video_metadata(
     Check the video metadata passed alongside the tables.
 
     Raises:
-        DataLoadError: Unless video_fps is finite and > 0, video_num_frames >= 1 and,
-            where given, video_width and video_height are >= 1
+        DataLoadError: Unless video_fps is a finite real number > 0, video_num_frames is an
+            integer >= 1 and, where given, video_width and video_height are integers >= 1
     """
     problems = []
-    if not (np.isfinite(video_fps) and video_fps > 0):
+
+    def is_integer(value: object) -> bool:
+        return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+
+    if not (isinstance(video_fps, numbers.Real) and not isinstance(video_fps, bool)):
+        problems.append("video_fps must be a real number")
+    elif not (np.isfinite(video_fps) and video_fps > 0):
         problems.append("video_fps must be finite and > 0")
-    if not video_num_frames >= 1:
+    if not is_integer(video_num_frames):
+        problems.append("video_num_frames must be an integer")
+    elif not video_num_frames >= 1:
         problems.append("video_num_frames must be >= 1")
-    if video_width is not None and not video_width >= 1:
-        problems.append("video_width must be >= 1")
-    if video_height is not None and not video_height >= 1:
-        problems.append("video_height must be >= 1")
+    for name, value in (("video_width", video_width), ("video_height", video_height)):
+        if value is None:
+            continue
+        if not is_integer(value):
+            problems.append(f"{name} must be an integer")
+        elif not value >= 1:
+            problems.append(f"{name} must be >= 1")
     if problems:
         raise DataLoadError(
             f"Invalid video metadata: {'; '.join(problems)}; got video_fps={video_fps}, "

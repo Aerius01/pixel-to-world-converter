@@ -153,6 +153,10 @@ def ground_homography(
 def estimate_camera_poses(sensor_data_df: pd.DataFrame, video_fps: float, video_num_frames: int) -> CameraPoses:
     """Stages 1-4 (alignment, Kalman, RTS, rotations) shared by both pipeline functions.
 
+    Frames with no log row within one frame time (after the log ends or across a gap) get
+    their position by Kalman prediction from the last measurement, without a warning, so
+    the log should cover the whole video.
+
     Raises:
         DataLoadError: If the drone log lacks required columns, has non-numeric values
             in them, or have missing values, or the video frame rate or frame count is not positive.

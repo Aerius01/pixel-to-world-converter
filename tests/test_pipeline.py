@@ -460,6 +460,28 @@ def test_invalid_video_metadata_is_rejected_by_both_entry_points(overrides: dict
         ptw.build_frame_homographies(flight_log(flight), **metadata)
 
 
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"video_num_frames": 20.0}, "video_num_frames must be an integer"),
+        ({"video_fps": None}, "video_fps must be a real number"),
+        ({"video_width": 1920.5}, "video_width must be an integer"),
+    ],
+    ids=["float-frames", "none-fps", "fractional-width"],
+)
+def test_wrongly_typed_video_metadata_raises_data_load_error(overrides: dict[str, object], message: str) -> None:
+    flight = _hover(NADIR)
+    metadata = {"video_fps": FPS, "video_width": WIDTH, "video_height": HEIGHT, "video_num_frames": 20} | overrides
+    with pytest.raises(ptw.DataLoadError, match=message):
+        ptw.build_frame_homographies(flight_log(flight), **metadata)
+
+
+def test_numpy_integer_frame_count_is_accepted() -> None:
+    flight = _hover(NADIR)
+    homographies = ptw.build_frame_homographies(flight_log(flight), FPS, WIDTH, HEIGHT, np.int64(len(flight.times_s)))
+    assert len(homographies) == len(flight.times_s)
+
+
 @pytest.mark.parametrize(("column", "value"), [("x", "a"), ("x", np.inf), ("y", -np.inf), ("frame", np.inf)])
 def test_non_numeric_or_infinite_track_value_raises_data_load_error(column: str, value: object) -> None:
     flight = _hover(NADIR)

@@ -121,7 +121,7 @@ Must contain columns as defined in `DRONE_LOG_SCHEMA`:
 - IMU: `velocityX(mps)`, `velocityY(mps)`, `velocityZ(mps)` (NED order: North, East, Down) - **all rows must contain valid velocity values for Kalman filtering**
 - Gimbal: `gimbalPitchRaw`, `gimbalRollRaw`, `gimbalYawRaw` (raw values are tenths of a degree and are divided by `CONVERSION_FACTOR` during processing; default is 10.0). See Coordinate Systems for the angle convention
 
-**Important:** The sensor log must be filtered to exactly match the video duration. It is assumed that frame 0 in `image_tracks` corresponds to row 0 in the sensor log (regardless as to the value of the 'time(millisecond)' column), and then subsequent frames are matched to associated sensor log rows based on the video fps and the row time(millisecond) value. Trim your sensor log to start at the video start time and end at the video end time.
+**Important:** The sensor log must be filtered to exactly match the video duration. It is assumed that frame 0 in `image_tracks` corresponds to row 0 in the sensor log (regardless as to the value of the 'time(millisecond)' column), and then subsequent frames are matched to associated sensor log rows based on the video fps and the row time(millisecond) value. Trim your sensor log to start at the video start time and end at the video end time. Frames with no log row within one frame time (after the log ends or across a gap) are not rejected: their camera position is predicted from the last measurement without a warning, so the log should cover the whole video.
 
 ```csv
 time(millisecond),latitude,longitude,altitude(m),velocityX(mps),velocityY(mps),velocityZ(mps),gimbalPitchRaw,gimbalRollRaw,gimbalYawRaw
