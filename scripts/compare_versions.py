@@ -378,6 +378,10 @@ def frame_gap_velocity(coordinate_fix: pd.DataFrame, final: pd.DataFrame, tracks
 
 def to_preferred_format(world: pd.DataFrame) -> pd.DataFrame:
     """MarlinTracking's preferred layout: FRAME_IDX, then X_<id>_<label>, Y_<id>_<label> per target by id."""
+    ids = world["target_id"].unique()
+    fractional = sorted(float(i) for i in ids if i != int(i))
+    if fractional:
+        raise ComparisonError(f"Non-integer target ids would collide in preferred format column names: {fractional}")
     frames = np.arange(int(world["frame"].max()) + 1)
     columns: dict[str, np.ndarray] = {"FRAME_IDX": frames}
     for target_id in sorted(world["target_id"].unique()):
