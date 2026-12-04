@@ -1,15 +1,19 @@
-"""Projection modules for converting pixel coordinates to world coordinates."""
+"""Projection modules: per-target ENU trajectories and bounding box projection."""
 
-from .pixel_to_world import pixel_to_world_coordinates, compute_world_velocity
-from .trajectory import TrajectoryProcessor, prepare_pixel_tracks, extract_species_label
-from .homography import compute_ground_homography, project_bbox
+from .homography import project_bbox
+from .trajectory import (
+    TrajectoryProcessor,
+    TrajectoryRecord,
+    compute_world_velocity,
+    extract_species_label,
+    prepare_pixel_tracks,
+)
 
 __all__ = [
-    'pixel_to_world_coordinates',
     'compute_world_velocity',
     'TrajectoryProcessor',
+    'TrajectoryRecord',
     'prepare_pixel_tracks',
     'extract_species_label',
-    'compute_ground_homography',
     'project_bbox',
 ]

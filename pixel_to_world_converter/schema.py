@@ -11,7 +11,7 @@ clear error messages when required columns are missing.
 """
 
 from dataclasses import dataclass
-from typing import List
+
 import pandas as pd
 
 
@@ -48,7 +48,7 @@ class DroneLogSchema:
     gimbal_roll_col: str = 'gimbalRollRaw'
     gimbal_yaw_col: str = 'gimbalYawRaw'
 
-    def get_required_columns(self) -> List[str]:
+    def get_required_columns(self) -> list[str]:
         """
         Return list of all required column names for drone log CSV.
 
@@ -68,7 +68,7 @@ class DroneLogSchema:
             self.gimbal_yaw_col
         ]
 
-    def validate(self, df: pd.DataFrame) -> List[str]:
+    def validate(self, df: pd.DataFrame) -> list[str]:
         """
         Check if DataFrame contains all required columns.
 
@@ -104,7 +104,7 @@ class ImageTracksSchema:
     frame_col: str = 'frame'
     label_col: str = 'label'
 
-    def get_required_columns(self) -> List[str]:
+    def get_required_columns(self) -> list[str]:
         """
         Return list of all required column names for image tracks CSV.
 
@@ -119,7 +119,7 @@ class ImageTracksSchema:
             self.label_col
         ]
 
-    def validate(self, df: pd.DataFrame) -> List[str]:
+    def validate(self, df: pd.DataFrame) -> list[str]:
         """
         Check if DataFrame contains all required columns.
 
@@ -179,7 +179,7 @@ class WorldTrajectorySchema:
     ref_longitude_col: str = 'ref_longitude'
     ref_altitude_col: str = 'ref_altitude'
 
-    def get_output_columns(self) -> List[str]:
+    def get_output_columns(self) -> list[str]:
         """
         Return list of all output column names for world trajectory CSV.
 

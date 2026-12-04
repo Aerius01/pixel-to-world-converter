@@ -8,15 +8,16 @@ and velocity from noisy GPS and IMU measurements:
 2. AdaptiveKalmanFilter: Uses time-adaptive process noise (matches original C++)
 
 Both implement the standard predict-update cycle for 6-DOF state estimation:
-State vector: [x, y, z, vx, vy, vz] (position and velocity in meters and m/s)
+State vector: [x, y, z, vx, vy, vz] (ENU position and velocity in meters and m/s)
 
 The Kalman filter fuses GPS position measurements with IMU velocity measurements
 to produce smooth, reliable camera pose estimates even when individual sensors
 are noisy or temporarily unreliable.
 """
 
-import numpy as np
 import warnings
+
+import numpy as np
 
 # Threshold for detecting ill-conditioned innovation covariance matrix
 CONDITION_NUMBER_THRESHOLD = 1e10
@@ -147,7 +148,8 @@ class BaseKalmanFilter:
             warnings.warn(
                 f"Ill-conditioned innovation covariance (cond={cond:.2e}). "
                 f"Adding regularization term.",
-                RuntimeWarning
+                RuntimeWarning,
+                stacklevel=2,
             )
             S += np.eye(len(S)) * REGULARIZATION_EPSILON
 

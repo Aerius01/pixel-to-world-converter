@@ -3,19 +3,19 @@
 
 class PixelToWorldError(Exception):
     """Base exception for all pixel-to-world conversion errors."""
-    pass
 
 
 class ValidationError(PixelToWorldError):
     """Raised when input file validation fails (missing files, permissions, etc.)."""
-    pass
 
 
 class VideoError(PixelToWorldError):
     """Raised when video file cannot be opened or read."""
-    pass
 
 
 class DataLoadError(PixelToWorldError):
     """Raised when CSV data is missing required columns or contains invalid values."""
-    pass
+
+
+class ProjectionError(PixelToWorldError):
+    """Raised when a pixel cannot be projected onto the ground plane (camera not above it, or ray misses it)."""

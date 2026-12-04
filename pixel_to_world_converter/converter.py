@@ -2,17 +2,19 @@
 Main conversion interface for pixel-to-world coordinate transformation.
 
 This module provides the programmatic API for converting pixel coordinates from
-drone video tracking to world GPS coordinates. It handles validation, video property
+drone video tracking to ENU world coordinates (East, North in metres from the first
+log position at sea level). It handles validation, video property
 extraction, and orchestrates the conversion pipeline.
 """
 
 import os
+
 import cv2
 import numpy as np
 import pandas as pd
 
 from .errors import DataLoadError, PixelToWorldError, ValidationError, VideoError
-from .pipeline import convert_pixel_to_world, build_frame_homographies
+from .pipeline import build_frame_homographies, convert_pixel_to_world
 
 
 def validate_file_exists(filepath, file_description):
@@ -47,7 +49,7 @@ def validate_output_path(output_path):
         try:
             os.makedirs(output_dir, exist_ok=True)
         except OSError as e:
-            raise ValidationError(f"Cannot create output directory {output_dir}: {e}")
+            raise ValidationError(f"Cannot create output directory {output_dir}: {e}") from e
 
 
 def extract_video_properties(video_path):
@@ -93,7 +95,7 @@ def convert(
     verbose=True
 ):
     """
-    Convert pixel coordinates from drone video tracking to world GPS coordinates.
+    Convert pixel coordinates from drone video tracking to ENU world coordinates.
 
     This is the main programmatic interface for the pixel-to-world conversion pipeline.
     It validates inputs, extracts video properties, loads data, and orchestrates the
@@ -107,12 +109,13 @@ def convert(
         verbose: If True, prints progress messages to stdout (default: True)
 
     Returns:
-        pd.DataFrame: Trajectory data with world GPS coordinates
+        pd.DataFrame: Trajectory data in ENU metres (avg_pos_x = East, avg_pos_y = North)
 
     Raises:
         ValidationError: If input files don't exist or aren't readable
         VideoError: If video file cannot be opened
         DataLoadError: If CSV files are missing required columns or contain invalid data
+        ProjectionError: If a detection cannot be projected onto the sea plane
         PixelToWorldError: For other conversion-related errors
 
     Example:
@@ -168,14 +171,14 @@ def convert(
     except PixelToWorldError:
         raise
     except Exception as e:
-        raise PixelToWorldError(f"Pipeline conversion failed: {e}")
+        raise PixelToWorldError(f"Pipeline conversion failed: {e}") from e
 
     # Save output
     try:
         trajectory_df.to_csv(output_path, index=False)
     except Exception as e:
-        raise PixelToWorldError(f"Failed to write output CSV to {output_path}: {e}")
-    
+        raise PixelToWorldError(f"Failed to write output CSV to {output_path}: {e}") from e
+
     num_trajectory_records = len(trajectory_df)
     log(f"      Conversion complete! Generated {num_trajectory_records} trajectory records")
 
@@ -195,8 +198,9 @@ def compute_homographies(
     Precompute ground-plane homographies for every frame of a drone video.
 
     Validates inputs, extracts video properties, and runs the pose estimation
-    pipeline (sensor alignment, Kalman filter, RTS smoother, camera extrinsics)
-    to produce one 3x3 homography per frame. Apply the result with project_bbox()
+    pipeline (sensor alignment, Kalman filter, RTS smoother, camera rotations)
+    to produce one 3x3 homography per frame, mapping pixels to ENU (East, North) metres.
+    Apply the result with project_bbox()
     for ad-hoc bounding box projection at inference time.
 
     Args:
@@ -205,12 +209,13 @@ def compute_homographies(
         ground_z: Altitude of the ground plane in meters (default 0.0 = sea level)
 
     Returns:
-        ndarray of shape (num_frames, 3, 3) — one homography per frame
+        ndarray of shape (num_frames, 3, 3): one homography per frame
 
     Raises:
         ValidationError: If input files don't exist or aren't readable
         VideoError: If video file cannot be opened
         DataLoadError: If CSV file is missing required columns or contains invalid data
+        ProjectionError: If the camera is not above ground_z in some frame
         PixelToWorldError: For other conversion-related errors
 
     Example:
@@ -237,7 +242,7 @@ def compute_homographies(
     except PixelToWorldError:
         raise
     except Exception as e:
-        raise PixelToWorldError(f"Homography pipeline failed: {e}")
+        raise PixelToWorldError(f"Homography pipeline failed: {e}") from e
 
 
 def _read_csv(csv_path, description):
@@ -245,4 +250,4 @@ def _read_csv(csv_path, description):
     try:
         return pd.read_csv(csv_path)
     except Exception as e:
-        raise DataLoadError(f"Failed to load {description} CSV: {e}")
+        raise DataLoadError(f"Failed to load {description} CSV: {e}") from e

@@ -1,14 +1,11 @@
-"""Pose estimation modules for camera position and orientation tracking."""
+"""Pose estimation modules: Kalman filter and RTS smoother for the camera position."""
 
-from .kalman import BaseKalmanFilter, StaticKalmanFilter, AdaptiveKalmanFilter
+from .kalman import AdaptiveKalmanFilter, BaseKalmanFilter, StaticKalmanFilter
 from .smoother import RTSSmoother
-from .extrinsics import compute_extrinsic_matrix, compute_intrinsic_matrix
 
 __all__ = [
     'BaseKalmanFilter',
     'StaticKalmanFilter',
     'AdaptiveKalmanFilter',
     'RTSSmoother',
-    'compute_extrinsic_matrix',
-    'compute_intrinsic_matrix',
 ]

@@ -1,9 +1,9 @@
-"""Preprocessing modules for sensor data alignment and preparation."""
+"""Preprocessing modules for sensor data alignment and conversion to ENU."""
 
-from .sensor_alignment import align_frames_to_sensors, get_velocity_enu, get_pose_gps
+from .sensor_alignment import align_frames_to_sensors, log_positions_enu, log_velocities_enu
 
 __all__ = [
     'align_frames_to_sensors',
-    'get_velocity_enu',
-    'get_pose_gps',
+    'log_positions_enu',
+    'log_velocities_enu',
 ]

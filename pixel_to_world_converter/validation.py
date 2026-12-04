@@ -57,7 +57,7 @@ def prepare_drone_log(sensor_data_df):
         required = required.where(required != "")
         prepared = required.astype(float).reset_index(drop=True)
     except (TypeError, ValueError) as e:
-        raise DataLoadError(f"Drone log has non-numeric values in a required column: {e}")
+        raise DataLoadError(f"Drone log has non-numeric values in a required column: {e}") from e
 
     velocity_columns = [DRONE_LOG_SCHEMA.vel_x_col, DRONE_LOG_SCHEMA.vel_y_col, DRONE_LOG_SCHEMA.vel_z_col]
     for col in velocity_columns:

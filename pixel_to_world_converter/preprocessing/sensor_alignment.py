@@ -1,37 +1,30 @@
 """
-Sensor data preprocessing and frame-to-sensor alignment.
+Sensor data preprocessing: frame-to-sensor alignment and conversion of the log to ENU.
 
-This module handles temporal synchronization between video frames and drone sensor
-measurements. Since video frames and sensor data are recorded at different rates
-and may not be perfectly synchronized, we must map each frame to its nearest sensor
-timestamp for accurate GPS conversion.
+The world frame is East-North-Up (ENU), origin at the first log row's latitude and
+longitude at altitude 0 (sea level).
 
 Key functions:
-- align_frames_to_sensors: Map each video frame to nearest sensor measurement
-- get_pose_gps: Convert GPS coordinates to ENU (East-North-Up) meters
-- get_velocity_enu: Convert NED velocity to ENU coordinate system
+- align_frames_to_sensors: Map each video frame to the nearest sensor measurement
+- log_positions_enu: GPS positions as ENU metres
+- log_velocities_enu: Logged NED velocities as ENU metres per second
 """
 
 import numpy as np
+import pandas as pd
 import pymap3d as pm
+from numpy.typing import NDArray
 
 
-def align_frames_to_sensors(video_fps, video_num_frames, sensor_data_df):
+def align_frames_to_sensors(
+    video_fps: float, video_num_frames: int, sensor_data_df: pd.DataFrame
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.intp]]:
     """
     Map each video frame to its nearest sensor measurement timestamp.
 
-    Video frames and sensor data are recorded independently, so we need to establish
-    a temporal mapping. This function computes the timestamp for each frame based on
-    the video FPS, then finds the nearest sensor measurement using binary search.
-
-    The mapping is bidirectional: we return both the frame-to-sensor index mapping
-    and the raw timestamps for validation purposes (checking time drift).
-
-    Algorithm:
-        1. Compute frame timestamps: [0, 1/fps, 2/fps, ..., (N-1)/fps]
-        2. Normalize sensor timestamps relative to first sensor time
-        3. Use binary search (searchsorted) to find insertion points
-        4. Compare left and right neighbors to find nearest sensor index
+    Frame times are k / fps; sensor times are relative to the first log row, so row 0
+    corresponds to frame 0. The nearest sensor row is found by binary search (ties go
+    to the earlier row).
 
     Args:
         video_fps: Video frame rate (frames per second)
@@ -39,109 +32,70 @@ def align_frames_to_sensors(video_fps, video_num_frames, sensor_data_df):
         sensor_data_df: DataFrame with 'time(millisecond)' column
 
     Returns:
-        tuple: (frame_times, sensor_times, frame_to_sensor_idx)
-            - frame_times: ndarray of shape (video_num_frames,) with frame timestamps in seconds
-            - sensor_times: ndarray of sensor timestamps in seconds (normalized to start at 0)
-            - frame_to_sensor_idx: ndarray of shape (video_num_frames,) mapping frame index -> sensor index
+        (frame_times, sensor_times, frame_to_sensor_idx): frame times in seconds
+        (n_frames,), sensor times in seconds from the first row, and the sensor row
+        index for each frame (n_frames,)
     """
-    # Compute time per frame in seconds
     frame_duration = 1.0 / video_fps
-    # Generate frame timestamps starting at 0
     frame_times = np.arange(video_num_frames) * frame_duration
 
-    # Normalize sensor timestamps to start at 0 (subtract first timestamp, convert ms to seconds)
-    sensor_times = (sensor_data_df['time(millisecond)'].values - sensor_data_df['time(millisecond)'].iloc[0]) / 1000
+    times_ms = sensor_data_df['time(millisecond)'].to_numpy(dtype=np.float64)
+    sensor_times = (times_ms - times_ms[0]) / 1000
 
-    # Binary search to find where each frame time would be inserted in sensor_times
-    # side='left' means we get the index of the first sensor >= frame_time
+    # Index of the first sensor time >= frame time
     insert_idx = np.searchsorted(sensor_times, frame_times, side='left')
 
-    # Find left and right neighbor indices (clipping to valid range)
     left_idx = np.clip(insert_idx - 1, 0, len(sensor_times) - 1)
     right_idx = np.clip(insert_idx, 0, len(sensor_times) - 1)
 
-    # Compute absolute time differences to left and right neighbors
     left_dist = np.abs(sensor_times[left_idx] - frame_times)
     right_dist = np.abs(sensor_times[right_idx] - frame_times)
 
-    # Choose the neighbor with smaller distance (ties go to left)
     frame_to_sensor_idx = np.where(left_dist <= right_dist, left_idx, right_idx)
 
     return frame_times, sensor_times, frame_to_sensor_idx
 
 
-def get_velocity_enu(sensor_df, idx):
+def log_positions_enu(sensor_df: pd.DataFrame) -> NDArray[np.float64]:
     """
-    Extract velocity from sensor DataFrame and convert from NED to ENU coordinates.
+    Convert the log's GPS positions to ENU metres (WGS84, via pymap3d).
 
-    Drone IMU reports velocities in NED (North-East-Down) frame, but the pipeline
-    operates in ENU (East-North-Up) frame. This function performs the coordinate
-    transformation by negating North and Down components.
-
-    Coordinate Transformation:
-        NED -> ENU
-        North (X) -> East (negated)
-        East (Y) -> North (unchanged)
-        Down (Z) -> Up (negated)
-
-    Args:
-        sensor_df: DataFrame with velocity columns [velocityX(mps), velocityY(mps), velocityZ(mps)]
-        idx: Row index to extract velocity from
-
-    Returns:
-        ndarray of shape (3,) with velocity [vx_east, vy_north, vz_up] in meters/second
-    """
-    return np.array([
-        -sensor_df.iloc[idx]['velocityX(mps)'],  # North -> East (negated)
-        sensor_df.iloc[idx]['velocityY(mps)'],   # East -> North
-        -sensor_df.iloc[idx]['velocityZ(mps)']   # Down -> Up (negated)
-    ])
-
-
-def get_pose_gps(sensor_df):
-    """
-    Convert GPS coordinates from geodetic (lat/lon/alt) to ENU (East-North-Up) meters.
-
-    Uses the first GPS position as the origin (reference point) and converts all
-    positions to local ENU coordinates in meters. The reference altitude is set to
-    0 (sea level) so all positions are relative to the ocean surface.
-
-    The pymap3d library handles the WGS84 ellipsoid projection, accounting for
-    Earth's curvature when computing local distances.
-
-    Coordinate System Details:
-        - Origin: First GPS position (ref_lat, ref_lon, altitude=0)
-        - X-axis: East (meters)
-        - Y-axis: North (meters)
-        - Z-axis: Up (meters), where sea level = 0
-        - Note: Output has negated Up to match expected convention
+    Origin: first row's latitude/longitude at altitude 0, so z is the height above
+    the sea (`altitude(m)` is treated as height above the sea).
 
     Args:
         sensor_df: DataFrame with columns [latitude, longitude, altitude(m)]
 
     Returns:
-        ndarray of shape (N, 3) where each row is [north, east, -up] in meters
-        relative to the first GPS position at sea level
+        ndarray (n_rows, 3) of [east, north, up] in metres
     """
-    # Extract GPS arrays
-    lats = sensor_df['latitude'].values
-    lons = sensor_df['longitude'].values
-    alts = sensor_df['altitude(m)'].values
+    lats = sensor_df['latitude'].to_numpy(dtype=np.float64)
+    lons = sensor_df['longitude'].to_numpy(dtype=np.float64)
+    alts = sensor_df['altitude(m)'].to_numpy(dtype=np.float64)
 
-    # Use first position as reference origin
-    ref_lat = lats[0]
-    ref_lon = lons[0]
-    ref_alt = 0  # Sea level
-
-    # Convert geodetic to ENU using WGS84 ellipsoid
     east, north, up = pm.geodetic2enu(
         lats, lons, alts,
-        ref_lat, ref_lon, ref_alt,
+        lats[0], lons[0], 0.0,
         ell=pm.Ellipsoid.from_name("wgs84"),
-        deg=True
+        deg=True,
     )
+    return np.column_stack([east, north, up])
 
-    # Stack as [north, east, -up] to match expected output format
-    pose_gps = np.column_stack([north, east, -up])
 
-    return pose_gps
+def log_velocities_enu(sensor_df: pd.DataFrame) -> NDArray[np.float64]:
+    """
+    Convert the log's NED velocities to ENU: [velocityY, velocityX, -velocityZ].
+
+    The log's velocityX is +North, velocityY +East and velocityZ +Down.
+
+    Args:
+        sensor_df: DataFrame with columns [velocityX(mps), velocityY(mps), velocityZ(mps)]
+
+    Returns:
+        ndarray (n_rows, 3) of [v_east, v_north, v_up] in metres per second
+    """
+    return np.column_stack([
+        sensor_df['velocityY(mps)'].to_numpy(dtype=np.float64),
+        sensor_df['velocityX(mps)'].to_numpy(dtype=np.float64),
+        -sensor_df['velocityZ(mps)'].to_numpy(dtype=np.float64),
+    ])
