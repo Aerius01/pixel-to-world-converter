@@ -423,6 +423,8 @@ def frame_gap_velocity(coordinate_fix: pd.DataFrame, final: pd.DataFrame, tracks
 
 def to_preferred_format(world: pd.DataFrame) -> pd.DataFrame:
     """MarlinTracking's preferred layout: FRAME_IDX, then X_<id>_<label>, Y_<id>_<label> per target by id."""
+    if world.empty:
+        raise ComparisonError("Converter output is empty; no preferred format can be built")
     ids = world["target_id"].unique()
     if not pd.api.types.is_numeric_dtype(world["target_id"]):
         raise ComparisonError(
