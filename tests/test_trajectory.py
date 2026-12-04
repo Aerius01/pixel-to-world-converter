@@ -139,3 +139,8 @@ def test_step_velocities_rejects_repeated_frame() -> None:
     positions = np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]])
     with pytest.raises(DataLoadError, match="strictly increase.*5 followed by 5"):
         step_velocities(positions, np.array([4, 5, 5]), 1 / 30)
+
+
+def test_process_target_repeated_frame_names_target() -> None:
+    with pytest.raises(DataLoadError, match="Target 7: Frames must strictly increase"):
+        _processor(20, fps=1.0).process_target(7, _east_track([3, 4, 5, 5]), "fish")
