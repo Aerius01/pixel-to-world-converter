@@ -52,7 +52,8 @@ def convert_pixel_to_world(
 
     Raises:
         DataLoadError: If a table lacks required columns, the drone log has
-            non-numeric values in them, or velocity values are missing
+            non-numeric values in them, or velocity values are missing, or a
+            track frame is outside 0..video_num_frames - 1
         ProjectionError: If a detection cannot be projected onto the sea plane
             (the message names the target, frame and pixel); the conversion is aborted
     """

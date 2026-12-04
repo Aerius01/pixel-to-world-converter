@@ -338,8 +338,12 @@ def test_track_frame_outside_video_raises_data_load_error(beyond_end: bool) -> N
 
 
 def test_video_faster_than_log_aligns_frames_by_time() -> None:
+    # The flight changes speed (north, then hover) on purpose: at constant velocity the Kalman filter
+    # extrapolates correctly even when frame-to-sensor alignment is broken, hiding the bug.
     video_fps = 30.0
-    flight = piecewise_flight((0.0, 0.0, HOVER_ALTITUDE), [(8.0, (0.0, 4.0, 0.0))], NADIR, rate_hz=10.0)
+    flight = piecewise_flight(
+        (0.0, 0.0, HOVER_ALTITUDE), [(4.0, (0.0, 4.0, 0.0)), (4.0, (0.0, 0.0, 0.0))], NADIR, rate_hz=10.0
+    )
     n_frames = 3 * len(flight.times_s) - 2
     tracks = _fixed_pixel_tracks([CENTRE], n_frames)
     result = ptw.convert_pixel_to_world(tracks, flight_log(flight), video_fps, WIDTH, HEIGHT, n_frames)
