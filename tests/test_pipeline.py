@@ -321,5 +321,32 @@ def test_project_bbox_accepts_box_below_horizon() -> None:
 def test_pixel_above_horizon_aborts_conversion() -> None:
     flight = _hover(Gimbal(roll=0.0, pitch=-10.0, yaw=0.0), seconds=1.0)
     tracks = _fixed_pixel_tracks([(CENTRE[0], 0.0)], len(flight.times_s))
-    with pytest.raises(ptw.ProjectionError):
+    with pytest.raises(ptw.ProjectionError, match=r"frame \d+"):
         _convert(tracks, flight)
+
+
+@pytest.mark.parametrize("beyond_end", [False, True], ids=["negative-frame", "frame-equals-n-frames"])
+def test_track_frame_outside_video_raises_data_load_error(beyond_end: bool) -> None:
+    flight = _hover(NADIR, seconds=1.0)
+    frame = len(flight.times_s) if beyond_end else -1
+    tracks = _tracks({0: np.array([CENTRE])}, {0: np.array([frame])})
+    with pytest.raises(ptw.DataLoadError, match=rf"frame {frame}\b"):
+        _convert(tracks, flight)
+
+
+# ---- Video rate different from the log rate ---------------------------------------------------------------------
+
+
+def test_video_faster_than_log_aligns_frames_by_time() -> None:
+    video_fps = 30.0
+    flight = piecewise_flight((0.0, 0.0, HOVER_ALTITUDE), [(8.0, (0.0, 4.0, 0.0))], NADIR, rate_hz=10.0)
+    n_frames = 3 * len(flight.times_s) - 2
+    tracks = _fixed_pixel_tracks([CENTRE], n_frames)
+    result = ptw.convert_pixel_to_world(tracks, flight_log(flight), video_fps, WIDTH, HEIGHT, n_frames)
+    frame_times = result["frame"].to_numpy(dtype=float) / video_fps
+    truth = np.column_stack(
+        [np.interp(frame_times, flight.times_s, flight.positions_enu[:, axis]) for axis in range(2)]
+    )
+    errors = np.linalg.norm(_positions(result) - truth, axis=1)
+    assert len(result) == n_frames
+    assert errors.max() < LAG_TOLERANCE_M

@@ -15,7 +15,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from ..config import MAX_VELOCITY, POSITION_BUFFER_SIZE, VELOCITY_BUFFER_SIZE
-from ..errors import ProjectionError
+from ..errors import DataLoadError, ProjectionError
 from ..geometry import CameraPoses, pixel_to_ground
 
 
@@ -101,6 +101,18 @@ class TrajectoryProcessor:
         self.gps_reference = gps_reference
 
     def _project(self, target_id: Hashable, pixel: NDArray[np.float64], frame_num: int) -> NDArray[np.float64]:
+        """
+        Ground (E, N) point of one pixel in one frame.
+
+        Raises:
+            DataLoadError: If frame_num is not a frame of the video
+            ProjectionError: If the pixel cannot be projected onto the sea plane
+        """
+        n_frames = len(self.poses.positions)
+        if not 0 <= frame_num < n_frames:
+            raise DataLoadError(
+                f"Target {target_id}: track frame {frame_num} is outside the video's frames 0..{n_frames - 1}"
+            )
         try:
             return pixel_to_ground(pixel, self.poses.positions[frame_num], self.poses.rotations[frame_num], self.k_inv)
         except ProjectionError as error:
@@ -127,6 +139,7 @@ class TrajectoryProcessor:
             One record per detection
 
         Raises:
+            DataLoadError: If a detection's frame is outside the video's frames
             ProjectionError: If a detection cannot be projected onto the sea plane
         """
         update_position, _ = create_rolling_buffer(POSITION_BUFFER_SIZE)
