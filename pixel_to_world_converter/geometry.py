@@ -101,6 +101,14 @@ def _require_height_above_ground(camera_position: NDArray[np.float64], ground_z:
     return height
 
 
+def _ray_directions(
+    pixels: NDArray[np.float64], rotations: NDArray[np.float64], k_inv: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """ENU ray directions (n, 3) for pixels (n, 2) and rotations (n, 3, 3), same operations for any n."""
+    homogeneous = np.column_stack([pixels, np.ones(len(pixels))])
+    return np.einsum('nij,nj->ni', rotations @ k_inv, homogeneous)
+
+
 def pixel_to_ground(
     pixel: NDArray[np.float64],
     camera_position: NDArray[np.float64],
@@ -115,7 +123,7 @@ def pixel_to_ground(
             to the ground or points above the horizon.
     """
     height = _require_height_above_ground(camera_position, ground_z)
-    direction = rotation @ k_inv @ np.array([pixel[0], pixel[1], 1.0])
+    direction = _ray_directions(np.asarray(pixel, dtype=np.float64)[None, :2], rotation[None], k_inv)[0]
     if not direction[2] < -RAY_PARALLEL_TOLERANCE:
         raise ProjectionError(
             f"Ray through pixel ({pixel[0]}, {pixel[1]}) does not hit the ground plane in front of the "
@@ -143,14 +151,12 @@ def pixels_to_ground(
             ground_z or whose ray is parallel to the ground or points above the horizon.
     """
     heights = camera_positions[:, 2] - ground_z
-    homogeneous = np.column_stack([pixels, np.ones(len(pixels))])
-    directions = np.einsum('nij,jk,nk->ni', rotations, k_inv, homogeneous)
+    directions = _ray_directions(pixels, rotations, k_inv)
     valid = (heights > 0) & (directions[:, 2] < -RAY_PARALLEL_TOLERANCE)
     if not valid.all():
         first = int(np.flatnonzero(~valid)[0])
-        # The scalar function raises with the message for the failing pixel.
+        # Same ray computation as the batch, so the scalar function always raises here.
         pixel_to_ground(pixels[first], camera_positions[first], rotations[first], k_inv, ground_z)
-        raise AssertionError(f"pixel {first} failed the batch check but passed pixel_to_ground")
     points = camera_positions + (heights / -directions[:, 2])[:, None] * directions
     points[:, 2] = ground_z
     return points

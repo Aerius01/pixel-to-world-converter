@@ -56,7 +56,8 @@ def convert_pixel_to_world(
         DataLoadError: If a table lacks required columns, the drone log has
             non-numeric, missing or infinite values in them or decreasing times, the
             tracks have missing, non-numeric or infinite x/y/frame, a missing id or fractional frames,
-            a track frame is outside 0..video_num_frames - 1, or the video metadata
+            a track frame is outside 0..video_num_frames - 1, a target's frames do not strictly
+            increase in row order, or the video metadata
             is invalid (fps not finite and positive,
             frame count, width or height below 1)
         ProjectionError: If a detection cannot be projected onto the sea plane

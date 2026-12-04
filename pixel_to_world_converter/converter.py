@@ -114,7 +114,8 @@ def convert(
     Raises:
         ValidationError: If input files don't exist or aren't readable
         VideoError: If video file cannot be opened
-        DataLoadError: If CSV files are missing required columns or contain invalid data
+        DataLoadError: If CSV files are missing required columns or contain invalid data, or a target's
+            frames do not strictly increase in row order
         ProjectionError: If a detection cannot be projected onto the sea plane
         PixelToWorldError: For other conversion-related errors
 

@@ -128,3 +128,18 @@ def test_camera_not_above_ground_raises_in_both_functions(camera_z: float, groun
         geometry.pixel_to_ground(centre, camera, rotation, _k_inv(), ground_z)
     with pytest.raises(ProjectionError, match=r"height -?\d+(\.\d+)? m"):
         geometry.ground_homography(camera, rotation, _k_inv(), ground_z)
+
+
+@pytest.mark.parametrize(("pitch", "yaw", "roll"), ANGLE_GRID)
+def test_batch_projection_equals_scalar_exactly(pitch: float, yaw: float, roll: float) -> None:
+    rotation = _rotation(pitch, yaw, roll)
+    k_inv = _k_inv()
+    pixels = np.array([[u, v] for u in range(0, WIDTH + 1, 120) for v in range(0, HEIGHT + 1, 90)], dtype=np.float64)
+    below_horizon = np.array([(rotation @ k_inv @ np.array([u, v, 1.0]))[2] < -geometry.RAY_PARALLEL_TOLERANCE
+                              for u, v in pixels])
+    pixels = pixels[below_horizon]
+    assert len(pixels) > 0
+    cameras = np.tile(CAMERA, (len(pixels), 1))
+    batch = geometry.pixels_to_ground(pixels, cameras, np.tile(rotation, (len(pixels), 1, 1)), k_inv)
+    scalar = np.stack([geometry.pixel_to_ground(p, CAMERA, rotation, k_inv) for p in pixels])
+    assert (batch == scalar).all()
