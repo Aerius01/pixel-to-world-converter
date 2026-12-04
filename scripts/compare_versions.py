@@ -424,6 +424,10 @@ def frame_gap_velocity(coordinate_fix: pd.DataFrame, final: pd.DataFrame, tracks
 def to_preferred_format(world: pd.DataFrame) -> pd.DataFrame:
     """MarlinTracking's preferred layout: FRAME_IDX, then X_<id>_<label>, Y_<id>_<label> per target by id."""
     ids = world["target_id"].unique()
+    if not pd.api.types.is_numeric_dtype(world["target_id"]):
+        raise ComparisonError(
+            f"Target ids must be numeric for the preferred format, got dtype {world['target_id'].dtype}"
+        )
     fractional = sorted(float(i) for i in ids if i != int(i))
     if fractional:
         raise ComparisonError(f"Non-integer target ids would collide in preferred format column names: {fractional}")
