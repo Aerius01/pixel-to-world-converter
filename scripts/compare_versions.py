@@ -133,6 +133,7 @@ class BaselineComparison:
     matched_rows: int
     only_in_old: int
     only_in_new: int
+    label_differs: int
     by_name: ByNameView
     physical: PhysicalView
 
@@ -146,6 +147,7 @@ class InputDifference:
     only_in_delivered: int
     only_in_old: int
     differing_rows: int
+    label_differs: int
 
 
 @dataclass(frozen=True)
@@ -226,12 +228,8 @@ def read_video_meta(video_path: Path) -> VideoMeta:
 
 
 def read_tracks(path: Path) -> pd.DataFrame:
-    """Corrected tracks with one label per id (most frequent non-blank label, blank if none)."""
-    raw = pd.read_csv(path)
-    majority = raw.dropna(subset=["label"]).groupby("id")["label"].agg(lambda labels: labels.value_counts().index[0])
-    tracks = raw[["id", "x", "y", "frame"]].copy()
-    tracks["label"] = raw["id"].map(majority)
-    return tracks[TRACK_COLUMNS]
+    """Corrected tracks with the raw per-row labels; every converter votes its own species label."""
+    return pd.read_csv(path)[TRACK_COLUMNS]
 
 
 # ---------------------------------------------------------------------------
@@ -283,6 +281,11 @@ def match_rows(old: pd.DataFrame, new: pd.DataFrame) -> tuple[pd.DataFrame, int,
     return matched, int((joined["_merge"] == "left_only").sum()), int((joined["_merge"] == "right_only").sum())
 
 
+def count_label_differences(matched: pd.DataFrame) -> int:
+    """Matched rows whose ``species_label`` differs between the two sides."""
+    return int((matched["species_label_old"].fillna("") != matched["species_label_new"].fillna("")).sum())
+
+
 def compare_to_new(old: pd.DataFrame, new: pd.DataFrame) -> BaselineComparison:
     """Both views of D13 between an old-convention table and the new one."""
     m, only_old, only_new = match_rows(old, new)
@@ -308,12 +311,14 @@ def compare_to_new(old: pd.DataFrame, new: pd.DataFrame) -> BaselineComparison:
         col("avg_vel_x", "new") - col("avg_vel_y", "old"), col("avg_vel_y", "new") - col("avg_vel_x", "old")
     )
     heading = np.abs(wrap_degrees(col("angle", "new") - (QUARTER_CIRCLE_DEG - col("angle", "old"))))
+    has_heading = (col("avg_vel", "old") != 0.0) & (col("avg_vel", "new") != 0.0)
     return BaselineComparison(
         matched_rows=len(m),
         only_in_old=only_old,
         only_in_new=only_new,
+        label_differs=count_label_differences(m),
         by_name=by_name,
-        physical=PhysicalView(spread(shift), spread(dvel), spread(heading)),
+        physical=PhysicalView(spread(shift), spread(dvel), spread(heading[has_heading])),
     )
 
 
@@ -329,7 +334,9 @@ def input_difference(delivered: pd.DataFrame, old: pd.DataFrame) -> InputDiffere
     for c in numeric:
         difference = m[f"{c}_new"].to_numpy(dtype=np.float64) - m[f"{c}_old"].to_numpy(dtype=np.float64)
         differing |= np.abs(difference) > INPUT_DIFF_TOLERANCE
-    return InputDifference(len(delivered), len(old), only_delivered, only_old, int(differing.sum()))
+    return InputDifference(
+        len(delivered), len(old), only_delivered, only_old, int(differing.sum()), count_label_differences(m)
+    )
 
 
 def count_frame_gaps(tracks: pd.DataFrame) -> tuple[int, int]:
@@ -354,14 +361,18 @@ def frame_gap_velocity(coordinate_fix: pd.DataFrame, final: pd.DataFrame, tracks
             raise ComparisonError(f"{name} differs between coordinate-fix-only and final by up to {worst:g} m")
     changed = np.zeros(len(m), dtype=bool)
     for name in VELOCITY_COLUMNS:
-        changed |= np.abs(col(name, "new") - col(name, "old")) > VELOCITY_CHANGE_TOLERANCE
+        difference = col(name, "new") - col(name, "old")
+        if name == "angle":
+            difference = wrap_degrees(difference)
+        changed |= np.abs(difference) > VELOCITY_CHANGE_TOLERANCE
+    has_heading = (col("avg_vel", "old") != 0.0) & (col("avg_vel", "new") != 0.0)
     gap_steps, gap_targets = count_frame_gaps(tracks)
     return FrameGapVelocity(
         gap_steps=gap_steps,
         targets_with_gaps=gap_targets,
         rows_changed=int(changed.sum()),
         speed_mps=spread(np.abs(col("avg_vel", "new") - col("avg_vel", "old"))[changed]),
-        heading_deg=spread(np.abs(wrap_degrees(col("angle", "new") - col("angle", "old")))[changed]),
+        heading_deg=spread(np.abs(wrap_degrees(col("angle", "new") - col("angle", "old")))[changed & has_heading]),
     )
 
 
@@ -419,20 +430,23 @@ def physical_table(results: list[FlightResult], baseline: str) -> str:
 
 def unmatched_table(results: list[FlightResult]) -> str:
     headers = ["Flight", "Rows in 2.0.0", "Rows only in 1.x re-run", "Rows only in 2.0.0 (vs re-run)",
-               "Rows only in delivered file", "Rows only in 2.0.0 (vs delivered)"]
+               "Rows only in delivered file", "Rows only in 2.0.0 (vs delivered)",
+               "Rows with another species label (vs re-run)", "Rows with another species label (vs delivered)"]
     rows = [[r.flight, f"{r.rows_new:,}", f"{r.vs_old.only_in_old:,}", f"{r.vs_old.only_in_new:,}",
-             f"{r.vs_delivered.only_in_old:,}", f"{r.vs_delivered.only_in_new:,}"] for r in results]
+             f"{r.vs_delivered.only_in_old:,}", f"{r.vs_delivered.only_in_new:,}",
+             f"{r.vs_old.label_differs:,}", f"{r.vs_delivered.label_differs:,}"] for r in results]
     return markdown_table(headers, rows)
 
 
 def input_difference_table(results: list[FlightResult]) -> str:
     headers = ["Flight", "Rows in delivered file", "Rows in 1.x re-run", "Rows only in delivered",
-               "Rows only in re-run", f"Rows differing by more than {INPUT_DIFF_TOLERANCE:g}"]
+               "Rows only in re-run", f"Rows differing by more than {INPUT_DIFF_TOLERANCE:g}",
+               "Rows with another species label"]
     rows = []
     for r in results:
         d = r.input_difference
         rows.append([r.flight, f"{d.delivered_rows:,}", f"{d.old_rows:,}", f"{d.only_in_delivered:,}",
-                     f"{d.only_in_old:,}", f"{d.differing_rows:,}"])
+                     f"{d.only_in_old:,}", f"{d.differing_rows:,}", f"{d.label_differs:,}"])
     return markdown_table(headers, rows)
 
 
@@ -459,6 +473,12 @@ def results_frame(results: list[FlightResult]) -> pd.DataFrame:
     """Every metric of every flight and baseline as one flat table."""
     records = []
     for r in results:
+        d = r.input_difference
+        extra: dict[str, float] = {
+            "rows_new": r.rows_new, "input_delivered_rows": d.delivered_rows, "input_old_rows": d.old_rows,
+            "input_only_in_delivered": d.only_in_delivered, "input_only_in_old": d.only_in_old,
+            "input_differing_rows": d.differing_rows, "input_label_differs": d.label_differs,
+        }
         gap: dict[str, float] = {}
         if r.frame_gap is not None:
             g = r.frame_gap
@@ -470,9 +490,10 @@ def results_frame(results: list[FlightResult]) -> pd.DataFrame:
             }
         for baseline in ("vs_old", "vs_delivered"):
             c: BaselineComparison = getattr(r, baseline)
-            records.append({**gap,
+            records.append({**extra, **gap,
                 "flight": r.flight, "baseline": baseline, "pitch_deg": r.pitch_deg,
                 "matched_rows": c.matched_rows, "only_in_old": c.only_in_old, "only_in_new": c.only_in_new,
+                "label_differs": c.label_differs,
                 "name_pos_x_m": c.by_name.pos_x_m, "name_pos_y_m": c.by_name.pos_y_m,
                 "name_vel_x_mps": c.by_name.vel_x_mps, "name_vel_y_mps": c.by_name.vel_y_mps,
                 "name_angle_deg": c.by_name.angle_deg,
