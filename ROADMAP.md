@@ -158,28 +158,50 @@ Grill (Phase 1, 2026-12-04; all accepted as recommended):
 
 Phase 1 gate: lint clean; fast and data tests green in `gps-converter-env`; full suite green in `marlin-tracking`.
 
-### Phase 2: Real-video validation and before/after report (two WPs, one wave)
+### Phase 2: Real-video validation and before/after report (four WPs, three waves)
 
 Branch `wf-2-validation` off `main` after the Phase 1 merge.
 
-Open for the Phase 2 grill (from Phase 1):
+Baseline (verified 2026-12-04 at `554986e`): lint clean; 210 fast + 2 data tests green in `gps-converter-env`, 212 in `marlin-tracking`. `41f28c0` imports and runs from a detached worktree in the session scratchpad in both envs (BB58_mob_m1: 15,658 rows, 0.4 s; first rows equal `processed_tracks/world_coordinates`). `matplotlib` is installed in both envs (3.10.8 / 3.10.3) but is not a package dependency (scripts only); `cv2` 4.13 / 4.11. MarlinTracking's preferred format (`marlin_pipeline/conversion/preferred_format.py:world_to_preferred`): columns `FRAME_IDX` over frames `0..max(frame)`, then per target sorted by id `X_<id>_<label>`, `Y_<id>_<label>` = `avg_pos_x`, `avg_pos_y` (NaN where absent); scripts reimplement it (marlin_pipeline is not importable here). Sample tracks: per target frames strictly increase (no duplicates, no reversals), 694 of 157,364 steps skip frames.
 
-- The frame-gap velocity fix (carry-over "Phase 1 → 2", user decision): add a wave-2 WP after WP 2.2 (trajectory velocity divides by the real frame gap; window and clamp unchanged), bundled with the deferred `trajectory.py` rewrite (pure `step_velocities` / `trailing_mean`, drop `POSITION_BUFFER_SIZE`, batched projection via a vectorised `pixel_to_ground` helper, ~32 ms per flight). Decide how the report shows its effect (separate section, or a second "after" column).
-- The test suite since Phase 1 has 212 tests; the nadir data test asserts a 0.12 m median (tighter than the 0.5 m in WP 1.2's text).
+Grill (Phase 2, 2026-12-04; all accepted as recommended):
+
+- G7: the report's main tables compare old with **final** 2.0.0 (including the frame-gap velocity fix); a separate short section quantifies the velocity fix alone (coordinate-fix-only vs final: affected rows per flight, size of the velocity/heading change there).
+- G8: the corrected CSVs for the scientists (D15) come from final 2.0.0, so the comparison reruns after WP 2.3 (WP 2.4).
+- G9: comparison output folder (final run): `~/Desktop/01-Marlin-Tracking/matt-data/processed_tracks_2.0.0/` with `world_coordinates/`, `preferred_format/`, `tables/`. Wave-1 runs write to the worker's scratch dir.
+- Orchestrator decisions (shown, no objection): three waves (2.1 + 2.2; 2.3; 2.4); WP 2.2 stays Sonnet with stronger checks (Jev flagged hidden-bug risk); the optical-flow test imports the script by file path and has a runtime bound; WP 2.3 is Sonnet with bitwise checks; a target whose frames do not strictly increase raises `DataLoadError` (a zero or negative frame gap has no velocity; never happens in the samples).
 
 #### WP 2.1: Optical-flow validation
 
 - **Model:** Opus. **Wave:** 1.
 - **Owns:** `scripts/validate_optical_flow.py`, `tests/test_optical_flow.py` (marker `data`).
 - **Scope:** D11. For each of BB58_mob_m1, BB64_mob_m1 (tilted), BB65_mob_m2 and one hovering flight (BB69_stat_s1): sample frame pairs (stride a few frames, a few hundred pairs max to bound runtime), track sea-surface features (`cv2.goodFeaturesToTrack` + `calcOpticalFlowPyrLK`, excluding a margin around tracked fish from `corrected_combined_predictions`), project both ends with `build_frame_homographies`, and report the median ground velocity of the sea surface next to the drone's speed. Repeat with the alternative conventions (yaw sign flipped, image rotated 180, north-velocity sign flipped) by perturbing the inputs (sensor table or homography inputs), not the package. Output: a table per flight and convention to stdout and a CSV in an output folder given on the command line (outside the repo). The test asserts that D3 gives the smallest residual on each moving flight and that its residual is well below the drone speed (threshold from the measured numbers, justified in the report). If the sea texture yields too few features on a flight, report it rather than loosening the method.
-- **Must pass:** script runs on the four flights; test green; lint clean. If D3 does not win, stop and report (the phase returns to Phase 1).
+- **Interface:** `python scripts/validate_optical_flow.py --out <dir> [--data <sample folder>]`; the test imports the script's functions by file path (`importlib.util.spec_from_file_location`), uses the `sample_data_dir` fixture from `tests/conftest.py`, and runs a smaller sample than the script if needed.
+- **Must pass:** script runs on the four flights; test green in both envs, each test run under 10 minutes (report times); lint clean. If D3 does not win, stop and report (the phase returns to Phase 1).
 
 #### WP 2.2: Before/after comparison and report
 
 - **Model:** Sonnet. **Wave:** 1.
 - **Owns:** `scripts/compare_versions.py`, `reports/2.0.0-comparison.md`, `reports/2.0.0-comparison/` (PNGs).
 - **Scope:** D12-D15. Inputs: the corrected tracks per flight (columns `id,label,x,y,frame`; one label per id = most frequent non-NaN label), logs and videos from the sample folder. "Before": the converter at `41f28c0` from a git worktree of this repo outside the repo tree (path passed on the command line), imported in a subprocess or by `sys.path` so it cannot shadow the new code. "Delivered": `processed_tracks/world_coordinates/`. Rows are matched on `(frame, target_id)`; unmatched rows and input differences (delivered vs `41f28c0` on the same tracks) are counted and reported separately. Two views per D13 for both baselines. Plots: old vs new track positions for one level moving flight and for BB64; a per-flight bar of median position shift. Writes D15 corrected outputs and full tables to the output folder; the Markdown report summarises: what changed and why (plain words for biologists), what scripts must change (column meaning, angle), per-flight table, BB64 note, and where the corrected files are.
-- **Must pass:** script runs on all 14 flights end to end (report runtime); report renders (relative image links resolve); physical-view shift on straight-down flights is of the order found in the investigation (median below ~0.5 m, max below ~2 m) and BB64 shows the ~10 m tilt correction, otherwise explain; lint clean.
+- **Interface:** `python scripts/compare_versions.py --before <41f28c0 worktree> --out <dir> [--data <sample folder>]` (data default as D10); "new" is the package importable in the running interpreter. Every number and table in the report comes from the script's output (it writes the per-flight Markdown table and PNGs; no hand-typed figures), so WP 2.4 can regenerate it.
+- **Must pass:** script runs on all 14 flights end to end (report runtime); it prints the resolved `__file__` of both the "before" and "new" packages and refuses to run if they are the same directory; report renders (relative image links resolve); physical-view shift on straight-down flights is of the order found in the investigation (median below ~0.5 m, max below ~2 m) and BB64 shows the ~10 m tilt correction, otherwise explain; the by-name view on straight-down flights shows the axis swap (median `avg_pos_x` difference of metres, not centimetres, wherever the drone is not near the origin); physical heading change on straight-down flights has a median within a few degrees (a wrong `90 - angle` mapping shows up as tens of degrees); delivered vs `41f28c0` input differences are counted (rows only in one, rows differing beyond 1e-6) and reported; lint clean.
+
+#### WP 2.3: Frame-gap velocity fix and trajectory rewrite
+
+- **Model:** Sonnet. **Wave:** 2.
+- **Uses:** the wave-1 head (only for the base; no dependency on 2.1/2.2 code).
+- **Owns:** `pixel_to_world_converter/projection/trajectory.py`, `pixel_to_world_converter/config.py`, `pixel_to_world_converter/geometry.py` (new vectorised helper only), `pixel_to_world_converter/validation.py` (frame-order check only), `pixel_to_world_converter/pipeline.py` (only if a call site changes), `tests/test_trajectory.py` (new).
+- **Scope:** carry-over "Phase 1 → 2". (a) Step velocity of detection i = (position[i+1] - position[i]) / ((frame[i+1] - frame[i]) * frame time), magnitude clamped at `MAX_VELOCITY`; the last detection gets no new step (as today); trailing mean over the last `VELOCITY_BUFFER_SIZE` steps, as today, and zeros before the first step (today's behaviour for a single-detection target). (b) Pure vectorised functions `step_velocities(positions (n,2 or 3), frames (n,), time_per_frame_s) -> (n-1, 3)` and `trailing_mean(values (m,3), window) -> (m,3)` replace `create_rolling_buffer`/`compute_world_velocity`; drop `POSITION_BUFFER_SIZE` (it is 1: position = projected point). (c) Batched projection: `geometry.pixels_to_ground(pixels (n,2), camera_positions (n,3), rotations (n,3,3), k_inv, ground_z=0.0) -> (n,3)` agreeing with `pixel_to_ground` to 1e-9 and raising `ProjectionError` naming the first failing pixel (pipeline still adds target and frame, same message shape as today). (d) `validation.prepare_image_tracks` raises `DataLoadError` naming target and frames when a target's frames do not strictly increase in row order.
+- **Must pass:** on all 14 sample flights (corrected tracks, logs, video metadata), compared with the wave-1 head's outputs: position columns and pixel/frame/id/label/ref columns bit-identical or within 1e-9; velocity/speed/angle within 1e-9 on every target with no frame gap; differences only on targets with gaps (report count of rows changed per flight). New tests in `tests/test_trajectory.py`: a synthetic target moving 1 m/s East that skips 5 frames gets ~1 m/s, not ~6 (fails on the wave-1 head's code, verified by the worker); `trailing_mean` equals a naive loop; `pixels_to_ground` equals `pixel_to_ground` on a grid; non-increasing frames raise `DataLoadError`. Fast and data tests green in both envs; lint clean.
+
+#### WP 2.4: Final comparison with the velocity fix
+
+- **Model:** Sonnet. **Wave:** 3.
+- **Uses:** WP 2.2's script and report, WP 2.3's code on the phase head.
+- **Owns:** `scripts/compare_versions.py`, `reports/2.0.0-comparison.md`, `reports/2.0.0-comparison/`.
+- **Scope:** G7, G8. Add an option `--coordinate-fix <worktree of the wave-1 head>`; when given, the script also runs that version and writes a "Velocity at frame gaps" section/table (rows affected per flight, median / 95th percentile / max change of speed and heading on those rows). Rerun the full comparison against final 2.0.0 with output to G9's folder; regenerate the report's tables and plots; add the new section with a plain-words explanation; state where the corrected files are (G9).
+- **Must pass:** script runs on all 14 flights; report renders; the new section's affected-row counts are consistent with the 694 gap steps (explain any difference); position figures in the report identical to WP 2.2's; G9 folder holds 14 world and 14 preferred-format CSVs; lint clean.
 
 Phase 2 gate: lint and all tests green in both envs. Then the user reads `reports/2.0.0-comparison.md`. On approval: merge, tag `v2.0.0`, push `main` and the tag (D8).
 
