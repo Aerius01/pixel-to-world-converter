@@ -14,6 +14,8 @@ from numpy.typing import NDArray
 
 import pixel_to_world_converter as ptw
 from pixel_to_world_converter.config import CONVERSION_FACTOR
+from pixel_to_world_converter.preprocessing.sensor_alignment import log_velocities_enu
+from pixel_to_world_converter.validation import prepare_drone_log
 
 pytestmark = pytest.mark.data
 
@@ -72,7 +74,7 @@ def test_logged_velocity_maps_to_enu_per_d2(flights: list[SampleFlight]) -> None
     failures = []
     for flight in moving:
         gps_velocity = np.gradient(flight.east_north, flight.times_s, axis=0)
-        logged_enu = flight.log[["velocityY(mps)", "velocityX(mps)"]].to_numpy(dtype=float)  # D2: East = vY, North = vX
+        logged_enu = log_velocities_enu(prepare_drone_log(flight.log))[:, :2]
         for axis, label in enumerate(("east", "north")):
             correlation = float(np.corrcoef(gps_velocity[:, axis], logged_enu[:, axis])[0, 1])
             if not correlation > MIN_CORRELATION:
