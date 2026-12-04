@@ -126,6 +126,36 @@ def pixel_to_ground(
     return point
 
 
+def pixels_to_ground(
+    pixels: NDArray[np.float64],
+    camera_positions: NDArray[np.float64],
+    rotations: NDArray[np.float64],
+    k_inv: NDArray[np.float64],
+    ground_z: float = 0.0,
+) -> NDArray[np.float64]:
+    """ENU points (n, 3) where the rays through pixels (n, 2) meet z = ground_z.
+
+    Row i uses camera_positions[i] (n, 3) and rotations[i] (n, 3, 3); agrees with
+    pixel_to_ground row by row.
+
+    Raises:
+        ProjectionError: For the first pixel (in row order) whose camera is not above
+            ground_z or whose ray is parallel to the ground or points above the horizon.
+    """
+    heights = camera_positions[:, 2] - ground_z
+    homogeneous = np.column_stack([pixels, np.ones(len(pixels))])
+    directions = np.einsum('nij,jk,nk->ni', rotations, k_inv, homogeneous)
+    valid = (heights > 0) & (directions[:, 2] < -RAY_PARALLEL_TOLERANCE)
+    if not valid.all():
+        first = int(np.flatnonzero(~valid)[0])
+        # The scalar function raises with the message for the failing pixel.
+        pixel_to_ground(pixels[first], camera_positions[first], rotations[first], k_inv, ground_z)
+        raise AssertionError(f"pixel {first} failed the batch check but passed pixel_to_ground")
+    points = camera_positions + (heights / -directions[:, 2])[:, None] * directions
+    points[:, 2] = ground_z
+    return points
+
+
 def ground_homography(
     camera_position: NDArray[np.float64],
     rotation: NDArray[np.float64],

@@ -1,22 +1,21 @@
 """
 Per-target trajectory processing: pixel detections to smoothed ENU world trajectories.
 
-Each target (unique ID) is processed independently with its own rolling buffers.
+Each target (unique ID) is processed independently.
 Positions and velocities are ENU: x = East, y = North (metres, metres per second).
 """
 
 import math
-from collections import deque
-from collections.abc import Callable, Hashable
+from collections.abc import Hashable
 from typing import TypedDict
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from ..config import MAX_VELOCITY, POSITION_BUFFER_SIZE, VELOCITY_BUFFER_SIZE
+from ..config import MAX_VELOCITY, VELOCITY_BUFFER_SIZE
 from ..errors import ProjectionError
-from ..geometry import CameraPoses, pixel_to_ground
+from ..geometry import CameraPoses, pixel_to_ground, pixels_to_ground
 from ..preprocessing import EnuOrigin
 
 
@@ -39,44 +38,38 @@ class TrajectoryRecord(TypedDict):
     ref_altitude: float
 
 
-def create_rolling_buffer(
-    size: int,
-) -> tuple[Callable[[NDArray[np.float64]], NDArray[np.float64]], Callable[[], NDArray[np.float64]]]:
+def step_velocities(
+    positions: NDArray[np.float64], frames: NDArray[np.int64], time_per_frame_s: float
+) -> NDArray[np.float64]:
     """
-    Create a rolling mean over the last `size` 3-vectors.
+    Velocity of each step between consecutive detections, magnitude clamped to MAX_VELOCITY (m/s).
+
+    Each step is divided by its real duration, (frame gap) * time_per_frame_s, so frames
+    the target skipped do not inflate it.
+
+    Args:
+        positions: (n, 2) or (n, 3) positions in metres; a missing z is taken as 0
+        frames: (n,) strictly increasing frame numbers
+        time_per_frame_s: Duration of one video frame in seconds
 
     Returns:
-        (update, get_value): update(new_value) adds a value and returns the new mean;
-        get_value() returns the current mean (zeros before the first update)
+        (n - 1, 3) step velocities in m/s
     """
-    buffer: deque[NDArray[np.float64]] = deque(maxlen=size)
-    avg = np.zeros(3)
-    running_sum = np.zeros(3)
-
-    def update(new_value: NDArray[np.float64]) -> NDArray[np.float64]:
-        nonlocal avg, running_sum
-        if len(buffer) == size:
-            running_sum = running_sum - buffer[0]
-        buffer.append(new_value)
-        running_sum = running_sum + new_value
-        avg = running_sum / len(buffer)
-        return avg
-
-    def get_value() -> NDArray[np.float64]:
-        return avg
-
-    return update, get_value
+    padded = np.zeros((len(positions), 3))
+    padded[:, : positions.shape[1]] = positions
+    durations = np.diff(frames) * time_per_frame_s
+    velocities = np.diff(padded, axis=0) / durations[:, None]
+    speeds = np.linalg.norm(velocities, axis=1)
+    scale = np.where(speeds > MAX_VELOCITY, MAX_VELOCITY / np.where(speeds > 0, speeds, 1.0), 1.0)
+    return velocities * scale[:, None]
 
 
-def compute_world_velocity(
-    current_position: NDArray[np.float64], last_position: NDArray[np.float64], time_per_frame_ms: float
-) -> NDArray[np.float64]:
-    """Finite-difference velocity over one frame time, magnitude clamped to MAX_VELOCITY (m/s)."""
-    velocity = (current_position - last_position) * 1000 / time_per_frame_ms
-    speed = float(np.linalg.norm(velocity))
-    if speed > MAX_VELOCITY:
-        velocity = (MAX_VELOCITY / speed) * velocity
-    return velocity
+def trailing_mean(values: NDArray[np.float64], window: int) -> NDArray[np.float64]:
+    """Mean of values[max(0, j - window + 1) : j + 1] for every row j of (m, 3) values."""
+    cumulative = np.vstack([np.zeros((1, values.shape[1])), np.cumsum(values, axis=0)])
+    ends = np.arange(1, len(values) + 1)
+    starts = np.maximum(ends - window, 0)
+    return (cumulative[ends] - cumulative[starts]) / (ends - starts)[:, None]
 
 
 class TrajectoryProcessor:
@@ -98,22 +91,30 @@ class TrajectoryProcessor:
         """
         self.poses = poses
         self.k_inv = k_inv
-        self.time_per_frame_ms = 1000.0 / video_fps
+        self.time_per_frame_s = 1.0 / video_fps
         self.origin = origin
 
-    def _project(self, target_id: Hashable, pixel: NDArray[np.float64], frame_num: int) -> NDArray[np.float64]:
+    def _project(
+        self, target_id: Hashable, pixels: NDArray[np.float64], frames: NDArray[np.int64]
+    ) -> NDArray[np.float64]:
         """
-        Ground (E, N) point of one pixel in one frame.
+        Ground (E, N) points of one target's pixels, one per detection.
 
         Raises:
-            ProjectionError: If the pixel cannot be projected onto the sea plane
+            ProjectionError: If a pixel cannot be projected onto the sea plane (names target, frame, pixel)
         """
+        positions = self.poses.positions[frames]
+        rotations = self.poses.rotations[frames]
         try:
-            return pixel_to_ground(pixel, self.poses.positions[frame_num], self.poses.rotations[frame_num], self.k_inv)
-        except ProjectionError as error:
-            raise ProjectionError(
-                f"Target {target_id}, frame {frame_num}: {error}"
-            ) from error
+            return pixels_to_ground(pixels, positions, rotations, self.k_inv)[:, :2]
+        except ProjectionError:
+            # Error path only: find the first failing detection to name its frame.
+            for pixel, frame, position, rotation in zip(pixels, frames, positions, rotations, strict=True):
+                try:
+                    pixel_to_ground(pixel, position, rotation, self.k_inv)
+                except ProjectionError as error:
+                    raise ProjectionError(f"Target {target_id}, frame {int(frame)}: {error}") from error
+            raise
 
     def process_target(
         self, target_id: Hashable, pixel_tracks: pd.DataFrame, species_label: str
@@ -121,13 +122,15 @@ class TrajectoryProcessor:
         """
         Process all detections of one target into trajectory records, in row order.
 
-        The velocity of detection i is the clamped finite difference to detection i + 1;
-        the position mean covers POSITION_BUFFER_SIZE detections and the velocity mean
-        VELOCITY_BUFFER_SIZE velocities.
+        The position is the projected point. The step velocity from detection i to i + 1 is
+        the clamped finite difference divided by the real time between their frames; the
+        reported velocity at detection i is the mean of the last VELOCITY_BUFFER_SIZE step
+        velocities up to step i (the last detection adds no step and repeats the previous
+        mean; a single detection has zero velocity).
 
         Args:
             target_id: Identifier of the tracked object
-            pixel_tracks: DataFrame with integer columns [x, y, frame]
+            pixel_tracks: DataFrame with integer columns [x, y, frame], frames strictly increasing
             species_label: Species classification string
 
         Returns:
@@ -136,40 +139,32 @@ class TrajectoryProcessor:
         Raises:
             ProjectionError: If a detection cannot be projected onto the sea plane
         """
-        update_position, _ = create_rolling_buffer(POSITION_BUFFER_SIZE)
-        update_velocity, get_velocity = create_rolling_buffer(VELOCITY_BUFFER_SIZE)
-
         pixels = pixel_tracks[['x', 'y']].to_numpy()
         frame_nums = pixel_tracks['frame'].to_numpy()
-        world_positions = [
-            self._project(target_id, pixel.astype(np.float64), int(frame_num))
-            for pixel, frame_num in zip(pixels, frame_nums, strict=True)
-        ]
+        positions = self._project(target_id, pixels.astype(np.float64), frame_nums)
 
-        records: list[TrajectoryRecord] = []
-        for i, world_pos in enumerate(world_positions):
-            avg_position = update_position(world_pos)
-            if i + 1 < len(world_positions):
-                update_velocity(compute_world_velocity(world_positions[i + 1], world_pos, self.time_per_frame_ms))
-            avg_velocity = get_velocity()
+        step_means = trailing_mean(step_velocities(positions, frame_nums, self.time_per_frame_s), VELOCITY_BUFFER_SIZE)
+        velocities = np.vstack([step_means, step_means[-1:] if len(step_means) else np.zeros((1, 3))])
 
-            records.append(TrajectoryRecord(
-                avg_pos_x=float(avg_position[0]),
-                avg_pos_y=float(avg_position[1]),
-                avg_vel_x=float(avg_velocity[0]),
-                avg_vel_y=float(avg_velocity[1]),
-                avg_vel=float(np.linalg.norm(avg_velocity)),
+        return [
+            TrajectoryRecord(
+                avg_pos_x=float(positions[i, 0]),
+                avg_pos_y=float(positions[i, 1]),
+                avg_vel_x=float(velocities[i, 0]),
+                avg_vel_y=float(velocities[i, 1]),
+                avg_vel=float(np.linalg.norm(velocities[i])),
                 avg_pixel_pos_x=int(pixels[i][0]),
                 avg_pixel_pos_y=int(pixels[i][1]),
-                angle=math.degrees(math.atan2(avg_velocity[1], avg_velocity[0])),
+                angle=math.degrees(math.atan2(velocities[i, 1], velocities[i, 0])),
                 frame=int(frame_nums[i]),
                 target_id=target_id,
                 species_label=species_label,
                 ref_latitude=self.origin.latitude,
                 ref_longitude=self.origin.longitude,
                 ref_altitude=self.origin.altitude,
-            ))
-        return records
+            )
+            for i in range(len(positions))
+        ]
 
 
 def prepare_pixel_tracks(target_df: pd.DataFrame) -> pd.DataFrame:

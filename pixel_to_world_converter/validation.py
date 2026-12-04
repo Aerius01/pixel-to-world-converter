@@ -72,8 +72,8 @@ def prepare_image_tracks(image_tracks_df: pd.DataFrame, video_num_frames: int) -
 
     Raises:
         DataLoadError: If required columns are missing, id, x, y or frame has missing
-            or non-numeric values, x, y or frame is infinite, a frame is not a whole number, or a track frame is outside
-            0..video_num_frames - 1
+            or non-numeric values, x, y or frame is infinite, a frame is not a whole number, a track frame is outside
+            0..video_num_frames - 1, or a target's frames do not strictly increase in row order
     """
     _require_columns(image_tracks_df, IMAGE_TRACKS_SCHEMA, "Image tracks")
     tracks = image_tracks_df[IMAGE_TRACKS_SCHEMA.get_required_columns()].reset_index(drop=True)
@@ -107,7 +107,20 @@ def prepare_image_tracks(image_tracks_df: pd.DataFrame, video_num_frames: int) -
             f"Target {tracks['id'].iloc[first]}: track frame {frames[first]} is outside "
             f"the video's frames 0..{video_num_frames - 1}"
         )
+    previous_frames = _previous_frame_of_target(tracks['id'], frames)
+    not_increasing = (~np.isnan(previous_frames)) & (frames <= previous_frames)
+    if not_increasing.any():
+        first = int(np.flatnonzero(not_increasing)[0])
+        raise DataLoadError(
+            f"Target {tracks['id'].iloc[first]}: track frames must strictly increase in row order, "
+            f"got frame {int(previous_frames[first])} then {frames[first]} (row {first})"
+        )
     return tracks
+
+
+def _previous_frame_of_target(target_ids: pd.Series, frames: np.ndarray) -> np.ndarray:
+    """Frame of the previous row of the same target (NaN for a target's first row)."""
+    return pd.Series(frames, index=target_ids.index).groupby(target_ids, sort=False).shift(1).to_numpy(dtype=np.float64)
 
 
 def prepare_drone_log(sensor_data_df):

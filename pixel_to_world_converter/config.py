@@ -24,8 +24,7 @@ CONVERSION_FACTOR = 10.0  # Raw gimbal angles are tenths of a degree
 # ============================================================
 # Trajectory Processing Parameters
 # ============================================================
-VELOCITY_BUFFER_SIZE = 60  # Number of frames for velocity averaging
-POSITION_BUFFER_SIZE = 1   # Number of frames for position averaging
+VELOCITY_BUFFER_SIZE = 60  # Number of step velocities in the trailing mean
 MAX_VELOCITY = 10.0        # Maximum velocity threshold in m/s (larger velocities are clamped)
 
 # ============================================================
