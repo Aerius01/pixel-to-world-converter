@@ -1,0 +1,210 @@
+# WF Roadmap: One World Frame
+
+Load the `orchestrate` skill before any implementation work. The user names the phase to run.
+
+**Roadmap ID:** `WF`
+
+## Goal
+
+Make `pixel_to_world_converter` use one explicit East-North-Up (ENU) world frame from input to output, fix the camera model so tilted footage projects correctly, release it as 2.0.0 with a before/after report for the scientists, and update MarlinTracking (`~/Desktop/01-Marlin-Tracking/MarlinTracking`) to the new release.
+
+### Problems found (investigation, 2026-12-04)
+
+Verified in the code and against the 14 sample flights in `../01-Marlin-Tracking/matt-data/Moderndataset_stat_mob/`:
+
+1. **Mislabelled frame.** `get_pose_gps` returns `[north, east, -up]` and everything downstream works in that order, while the README, `schema.py` and comments say ENU. Output `avg_pos_x` / `avg_vel_x` are North, `avg_pos_y` / `avg_vel_y` East; `angle = atan2(East, North)` is a compass bearing, documented as "0 = East, 90 = North". `build_frame_homographies` returns (North, East) too.
+2. **Velocity signs.** `pipeline.py` (two copies, lines ~131 and ~372) maps the log's NED velocity as `[-velocityX, velocityY, -velocityZ]` into a `[N, E, D]` state; correct for that state is `[vX, vY, vZ]`. Logs confirm `velocityX` = +North (corr 0.75-0.99 with GPS-derived north speed, slope ~1.0), `velocityY` = +East, `velocityZ` = +Down. Effect on the samples: camera position error up to ~1.5 m (median 0.1-0.4 m) on moving flights; fixing it lowers the error on all 11 straight-down flights checked.
+3. **Tilted camera.** The rotation (`extrinsics.py`: `Rot.from_euler('xyz', [roll, pitch + 90, -yaw])`, then `R.T` plus a hand-made axis swap in `pixel_to_world.py` and `homography.py`) is right only at pitch -90. Against an independent DJI gimbal model, at pitch -76 the image centre lands ~5 m behind the drone instead of ~5 m ahead, and the tilt direction ignores yaw (pitch -60, yaw 45: 21 m off). Gimbal roll is treated as a sideways tilt. BB64 (pitch -76) is the only sample flight affected.
+4. **Root cause.** No single explicit frame: positions NED-like, labels ENU, velocities half-swapped, rotation tuned by offsets until nadir looked right. The pose code is copy-pasted between `convert_pixel_to_world` and `build_frame_homographies`; `get_velocity_enu` is dead code with the same wrong mapping.
+
+Sample logs (all 14): gimbal roll exactly 0.0; gimbal pitch -90 except BB64 at -76; gimbal yaw follows drone yaw within 1-2 degrees (BB42: ~25 degrees apart), so gimbal yaw is an absolute heading.
+
+MarlinTracking at `bb460dc` (`david-rework`) passes the flight log to the converter unchanged; `trajectory_video.py:61-69` compensates for the swap (feeds `avg_pos_y` as East); `preferred_format.py` writes `X_` = `avg_pos_x` (North today); outline WKT from the homographies is (North, East) and `orientation_deg` is measured clockwise from North although documented as counterclockwise from East. Conversion reruns only when the flight log changes, so stale outputs survive a converter upgrade.
+
+## Decisions
+
+| # | Decision | Reason |
+|---|---|---|
+| D1 | One world frame, ENU, end to end. Origin: first log row's latitude/longitude at altitude 0 (sea level). Positions from `pymap3d.geodetic2enu` as `[east, north, up]`; camera z = `altitude(m)`; sea plane z = 0. | Removes the hidden swap rather than patching it at the output. |
+| D2 | Log velocity to ENU: `[velocityY, velocityX, -velocityZ]`. | Verified against GPS-derived velocities on all sample logs (see Problems 2). |
+| D3 | Camera rotation built explicitly from DJI gimbal angles: yaw clockwise from North, pitch 0 = horizon and -90 = straight down, roll about the camera's forward axis; applied as intrinsic Z-Y-X (yaw, then pitch, then roll) into NED, then NED to ENU. Camera optical frame: x = image right, y = image down, z = optical axis; at pitch 0 optical axis = gimbal forward, image right = gimbal right, image down = gimbal down. No pitch offset constant, no yaw negation, no ad hoc axis swap. | Textbook construction; each step a fixed, checkable matrix. Roll is handled correctly for free (at pitch -90 it spins the image like yaw). |
+| D4 | Output columns keep their names; `avg_pos_x` / `avg_vel_x` = East, `avg_pos_y` / `avg_vel_y` = North; `angle` maths style: `atan2(north, east)` in degrees, 0 = East, 90 = North, counterclockwise. Homographies map pixels to (East, North). | User decision; matches the README and MarlinTracking's `orientation_deg`. |
+| D5 | One shared pose function used by both `convert_pixel_to_world` and `build_frame_homographies`; `get_velocity_enu` deleted. | The duplication carried the bug twice. |
+| D6 | A pixel whose ray does not hit the sea in front of the camera (ray parallel to the sea or pointing above the horizon) raises `ProjectionError(PixelToWorldError)` naming the frame and pixel. The current fallback (camera altitude as scale) is removed. | No silent fallback (user's global rule); never happens on downward footage. |
+| D7 | Scope: frame, rotation, velocity mapping, pose deduplication only. Kalman noise matrices, terrain, the 60-frame velocity averaging and the 10 m/s clamp stay as they are (grill round 1). | Keeps before/after differences attributable to the fix. |
+| D8 | Release: after Phase 2 and the user's approval, push the converter's `main` to GitHub (`Aerius01/pixel-to-world-converter`), version 2.0.0, tag `v2.0.0`; MarlinTracking pins `@v2.0.0`. The push needs the user's go-ahead at that moment. | Grill round 1. |
+| D9 | MarlinTracking records the installed converter version (`importlib.metadata.version("pixel-to-world-converter")`) in each video's `settings.yaml` and reruns conversion when it differs; a record without the field counts as outdated. | Existing wrong outputs are redone automatically on the next notebook run. |
+| D10 | Converter tests: pytest, real data where it is cheap. Tests needing the sample data are marked `data` and fail with a clear message when the data folder is missing (no skip). Data folder: env var `PTW_SAMPLE_DATA`, default `<main checkout>/../01-Marlin-Tracking/matt-data/Moderndataset_stat_mob`, main checkout found via `git rev-parse --git-common-dir` so worktrees resolve it too. Research data never enters the repo. | Grill round 1 (decided with Jev). |
+| D11 | Real-video validation (Phase 2): sea-surface optical flow projected to the ground must stay nearly still; the D3 convention must beat its plausible alternatives (yaw sign flipped, image rotated 180 degrees, velocity sign variants) on the same frames. | Synthetic tests only prove the code matches our convention, not that DJI's angles mean what we assume (grill round 1, decided with Jev). |
+| D12 | Before/after comparison on the 14 flights' human-corrected tracks against (a) the converter at `41f28c0` on the same inputs and (b) the February 2026 outputs the scientists hold (`processed_tracks/`). Input differences are reported separately from converter differences. | User request plus grill round 2. |
+| D13 | The comparison reports two views per flight: (1) by column name, what a script reading `avg_pos_x`, `avg_pos_y`, `angle`, ... sees; (2) physical change after mapping old columns to East/North (old `avg_pos_y` = East, old `avg_pos_x` = North, old velocities likewise, old angle in maths style = `90 - old_angle`, wrapped to (-180, 180]): position shift median / 95th percentile / max, velocity change, heading change. | Answers "do my scripts break" and "how wrong were the old positions". |
+| D14 | Comparison deliverable: script `scripts/compare_versions.py` committed; summary `reports/2.0.0-comparison.md` with PNG plots in `reports/2.0.0-comparison/`, committed (the user sends it to the scientists; no web page). Full per-flight CSV tables and corrected outputs go to an output folder outside the repo. | Grill rounds 2 and 3. |
+| D15 | The comparison also writes, per flight, the new world-trajectory CSV and preferred-format CSV in the same layout as `processed_tracks/` (`world_coordinates/<flight>_world_trajectory.csv`, `preferred_format/<flight>_preferred_format.csv`) into its output folder, ready to send with the report. | Grill round 3. |
+| D16 | The roadmap lives only in this repo. MarlinTracking gets no pointer; its commits follow the naming (`[WF 3.x] ...`) and say the change comes from pixel-to-world-converter 2.0.0. | User decision (grill round 2). |
+| D17 | `CLAUDE.md` in this repo is never committed (personal); it is listed in `.git/info/exclude`. The orchestrator updates it locally at phase end; workers never edit it. The README edit in the working tree is committed as is in Phase 0. | User decision (grill round 1). |
+| D18 | `requires-python >= 3.10` (MarlinTracking's env is 3.10.13: no 3.11+ syntax). Lint: `ruff`, rules `E,F,W,I,UP,B`, line length 120, target `py310` (same as MarlinTracking); black/flake8 dropped from the `dev` extra. `__version__` comes from `importlib.metadata`. | Modern tooling, one consumer env to stay compatible with. |
+
+## Project constraints and facts
+
+- **Repo:** `~/Desktop/13-gps-converter`, branch `main`, remote `origin` = `git@github.com:Aerius01/pixel-to-world-converter.git` (owned by the user). Never push without the user's go-ahead. Base commit before Phase 0: `41f28c0`.
+- **Package layout (at `41f28c0`):** `converter.py` (`convert`, `compute_homographies`, file/video validation), `pipeline.py` (`convert_pixel_to_world`, `build_frame_homographies`; stages: sensor alignment, Kalman, RTS, extrinsics, projection), `preprocessing/sensor_alignment.py`, `pose_estimation/{kalman,smoother,extrinsics}.py`, `projection/{pixel_to_world,trajectory,homography}.py`, `schema.py`, `validation.py`, `config.py`, `errors.py`. No tests.
+- **Public API, signatures unchanged by this roadmap:** `convert(image_tracks_path, drone_log_path, video_path, output_path, verbose=True) -> DataFrame`; `compute_homographies(drone_log_path, video_path, ground_z=0.0) -> ndarray (n, 3, 3)`; `convert_pixel_to_world(image_tracks_df, sensor_data_df, video_fps, video_width, video_height, video_num_frames) -> DataFrame`; `build_frame_homographies(sensor_data_df, video_fps, video_width, video_height, video_num_frames, ground_z=0.0) -> ndarray (n, 3, 3)`; `project_bbox(cx, cy, w, h, H) -> ndarray (4, 2)`; exceptions `PixelToWorldError` (base), `ValidationError`, `VideoError`, `DataLoadError`, plus new `ProjectionError` (D6).
+- **Gimbal input:** `gimbalPitchRaw`, `gimbalRollRaw`, `gimbalYawRaw` are tenths of a degree (`CONVERSION_FACTOR = 10.0`). `altitude(m)` is height above the take-off point (boat, so about sea level); the converter treats it as height above the sea.
+- **Environments:**
+  - Development: conda env `gps-converter-env`, `/home/david-james/miniconda3/envs/gps-converter-env/bin/python` (Python 3.11.14, numpy 2.4, pandas 3.0, scipy 1.17, pymap3d 3.2, opencv 4.13). Phase 0 installs the converter editable with the `dev` extra there. Call by absolute path, never `conda run`.
+  - Consumer: `/home/david-james/miniconda3/envs/marlin-tracking/bin/python` (Python 3.10.13, numpy 1.26.4, pandas 2.2.3, pymap3d 3.1.0). Has `pixel-to-world-converter` 1.0.0 installed non-editable from the `41f28c0` pin. Run the converter tests there from the repo (or worktree) root with `python -m pytest`, which puts the cwd first on `sys.path`; check `pixel_to_world_converter.__file__` points into the checkout.
+- **Commands** (from the repo or worktree root; `D=/home/david-james/miniconda3/envs/gps-converter-env/bin`, `M=/home/david-james/miniconda3/envs/marlin-tracking/bin`):
+  - Lint: `timeout 120 $D/ruff check pixel_to_world_converter tests scripts`
+  - Fast tests: `timeout 600 $D/python -m pytest tests -q -m "not data"`
+  - Data tests: `timeout 1800 $D/python -m pytest tests -q -m data`
+  - Consumer env: `timeout 1800 $M/python -m pytest tests -q`
+- **Sample data** (read-only, never write there): `~/Desktop/01-Marlin-Tracking/matt-data/Moderndataset_stat_mob/`
+  - `corrected_flight_logs/<flight>.csv`: 14 Litchi logs, ~10 Hz, ~20 s each (BB65_stat_s1 78 s with a gap; BB36_statmob_sm1 and BB45_stat_s1 have repeated timestamps). Row 0 = video frame 0.
+  - `video_clips/<flight>.MOV`: 3840x2160, 50 fps (BB45: 900 frames).
+  - `corrected_combined_predictions/<flight>_frame00000--0001_dtc_converted<flight>_frame00000--0001_predictions.csv`: human-corrected pixel tracks, columns `filename,frame,id,label,score,x,y,angle`.
+  - `processed_tracks/{world_coordinates,preferred_format,trajectory_plots}/`: February 2026 outputs delivered to the scientists (world CSV columns as today's converter output). `processed_tracks_inhouse/` is an older vendored-converter set (extra `vel_pixel_pos_*` columns); not a comparison baseline.
+  - Flights: BB36_mob_m1, BB36_statmob_sm1, BB42_statmob_sm1, BB45_stat_s1, BB58_mob_m1, BB58_stat_s1, BB58_stat_s2, BB64_mob_m1 (pitch -76), BB65_mob_m1, BB65_mob_m2, BB65_mob_m3, BB65_stat_s1, BB69_stat_s1, BB69_stat_s2.
+- **Investigation scripts** (session scratchpad, may be gone): `velcheck.py` (log velocity vs GPS), `kfcheck.py` (pipeline with current vs corrected velocity signs), `rotcheck.py` (converter projection vs independent DJI model). Their method is described in Problems above.
+- **Code style:** `~/.claude/CLAUDE.md`. Strict typing, frozen dataclasses for structured values, pure functions, specific exceptions with context, no em dashes, short docstrings.
+
+## Interfaces (Phase 1 contract)
+
+WP 1.1 creates `pixel_to_world_converter/geometry.py`; WP 1.2 writes tests against it in parallel. Names and semantics are fixed here; a worker who finds them unworkable stops and reports.
+
+```python
+@dataclass(frozen=True)
+class GimbalAngles:
+    roll_deg: float   # DJI degrees (raw / CONVERSION_FACTOR)
+    pitch_deg: float  # 0 = horizon, -90 = straight down
+    yaw_deg: float    # clockwise from North
+
+def camera_to_world_rotation(angles: GimbalAngles) -> NDArray[np.float64]:
+    """3x3 matrix mapping camera optical-frame vectors (x right, y down, z optical axis) to ENU (D3)."""
+
+def intrinsic_matrix(video_width: int, video_height: int) -> NDArray[np.float64]:
+    """3x3 K from FOCAL_LENGTH and SENSOR_WIDTH (square pixels, principal point at the image centre)."""
+
+def pixel_to_ground(pixel: NDArray[np.float64], camera_position: NDArray[np.float64],
+                    rotation: NDArray[np.float64], k_inv: NDArray[np.float64],
+                    ground_z: float = 0.0) -> NDArray[np.float64]:
+    """ENU point (3,) where the ray through pixel (u, v) meets z = ground_z; ProjectionError if it does not (D6)."""
+
+def ground_homography(camera_position: NDArray[np.float64], rotation: NDArray[np.float64],
+                      k_inv: NDArray[np.float64], ground_z: float = 0.0) -> NDArray[np.float64]:
+    """3x3 H with [E, N, w] = H @ [u, v, 1]; agrees with pixel_to_ground wherever that is defined."""
+
+@dataclass(frozen=True)
+class CameraPoses:
+    positions: NDArray[np.float64]  # (n_frames, 3) ENU metres, RTS-smoothed
+    rotations: NDArray[np.float64]  # (n_frames, 3, 3) camera_to_world_rotation per frame
+
+def estimate_camera_poses(sensor_data_df: pd.DataFrame, video_fps: float,
+                          video_num_frames: int) -> CameraPoses:
+    """Stages 1-4 (alignment, Kalman, RTS, rotations) shared by both pipeline functions (D5)."""
+```
+
+## Phases
+
+### Phase 0: Baseline (orchestrator only, no workers)
+
+1. Add `CLAUDE.md` to `.git/info/exclude` (D17). Commit the working-tree `README.md` as is: `[WF 0] Commit README rewrite`.
+2. Create `.claude/settings.local.json` with `{"worktree": {"baseRef": "head"}}`; make sure `.claude/` is ignored (add `.claude/` to `.gitignore` if not). Check where worktrees are created and whether sessions there still load the untracked `CLAUDE.md`; if not, note it as a carry-over (briefs then carry the relevant rules).
+3. Install into `gps-converter-env`: `pip install -e ".[dev]"` after adding `pytest` and `ruff` to the `dev` extra (WP 1.3 finalises `pyproject.toml`). Verify import and `ruff --version`.
+4. Commit this roadmap: `[WF 0] Add roadmap`. Record Phase 0 outcome and the Phase 1 base commit.
+
+### Phase 1: One frame (three WPs, two waves)
+
+Branch `wf-1-frame` off `main` after Phase 0.
+
+#### WP 1.1: ENU frame and camera model
+
+- **Model:** Opus. **Wave:** 1.
+- **Owns:** everything under `pixel_to_world_converter/` except `__init__.py`'s version line handling in WP 1.3 (1.1 may edit `__init__.py` exports). New file `geometry.py`.
+- **Scope:** implement D1-D6 and the Interfaces contract. `geometry.py` holds the contract functions. `pipeline.py`: both public functions call `estimate_camera_poses`; projection via `pixel_to_ground` / `ground_homography`; trajectory records per D4. Delete `get_velocity_enu`, `GIMBAL_PITCH_OFFSET`, the axis-swap matrices, the parallel-ray fallback and the unused legacy constants in `config.py` (`DEFAULT_IMG_*`, `OCEAN_*`, `DBL_MAX`, `STD_DEV`, `EARTH_RADIUS_M` if unused). `extrinsics.py` / `pixel_to_world.py` / `homography.py` are folded into `geometry.py` or reduced to what still has a caller; `project_bbox` stays public. Add `ProjectionError` to `errors.py` and export it. Docstrings and comments in owned files describe ENU truthfully. Kalman/RTS internals unchanged except the state being ENU (D7).
+- **Must pass:**
+  - `$D/python -c "import pixel_to_world_converter as p; print(p.ProjectionError)"` succeeds.
+  - Straight-down sanity on a real log (script in the worker's scratch dir, output in the report): `convert_pixel_to_world` with a centre-pixel track on `BB58_mob_m1` gives `avg_pos_x/avg_pos_y` within 0.5 m (median) of the drone's own ENU east/north per frame.
+  - Tilt sanity: synthetic hover at 20 m, pitch -76, yaw 0 puts the image centre ~5 m North; yaw 90 ~5 m East.
+  - `grep -rn "GIMBAL_PITCH_OFFSET\|get_velocity_enu" pixel_to_world_converter` is empty.
+  - Lint clean on owned files.
+
+#### WP 1.2: Test suite
+
+- **Model:** Opus. **Wave:** 1.
+- **Owns:** `tests/` (new), `pyproject.toml` (only `[tool.pytest.ini_options]`: `testpaths`, marker `data`).
+- **Scope:** first test suite, written from D1-D6 and the Interfaces contract, not from WP 1.1's code (it runs in parallel; independence is the point). Its own reference camera model (scipy `Rotation.from_euler("ZYX", [yaw, pitch, roll])` into NED, optical-to-gimbal axis map per D3, NED to ENU) used only by tests. Tests:
+  - Geometry (`tests/test_geometry.py`): round trip ground point -> reference pixel -> `pixel_to_ground` across pitch {-90, -80, -60, -30}, yaw {0, 45, 90, 180, -135}, roll {0, 5}; `ground_homography` agrees with `pixel_to_ground` on a pixel grid; `ProjectionError` for a ray above the horizon; `camera_to_world_rotation` is orthonormal with det +1.
+  - Public API (`tests/test_pipeline.py`): synthetic logs (constant hover; straight-line flight north, then east, at 4 m/s; climb) through `convert_pixel_to_world` and `build_frame_homographies`: positions in ENU, `angle` maths style for a target moving North (~90), homographies consistent with trajectory positions, velocity signs (a drone flying North with the log's `velocityX > 0` gives no lag error beyond 0.3 m).
+  - Data (`tests/test_sample_logs.py`, marker `data`, fixture per D10): logged velocities map per D2 (correlation > 0.7 with GPS-derived ENU velocity on moving flights); straight-down image centre within 0.5 m median of drone GPS on every nadir flight whose timestamps increase strictly.
+  - `tests/conftest.py`: the data-folder fixture (D10), failing with the resolved path in the message when missing.
+- **Must pass:** `$D/python -m pytest tests --collect-only -q` collects without error once WP 1.1 is on the base (on the old base, `test_geometry.py` fails on import, expected); on the old base `test_pipeline.py` tests for ENU order, tilt and velocity fail and the hover nadir tests pass (report the list); lint clean on `tests/`.
+
+#### WP 1.3: Packaging and docs
+
+- **Model:** Sonnet. **Wave:** 2.
+- **Uses:** WP 1.1 and 1.2 on the phase head.
+- **Owns:** `pyproject.toml`, `README.md`, `pixel_to_world_converter/__init__.py` (version line only), `pixel_to_world_converter/schema.py` docstrings, plus lint fixes in any file ruff flags.
+- **Scope:** D18 (version `2.0.0`, `requires-python >=3.10`, classifiers 3.10-3.12, `dev` = `pytest`, `ruff`; `[tool.ruff]` per D18; `__version__` from `importlib.metadata`). README: frame section states ENU (x = East, y = North, z = Up, origin first log row at sea level), `angle` maths style, `ProjectionError`, gimbal convention (D3), removal of the pitch offset; a short "Changes in 2.0.0" section (axis meaning, angle convention, velocity fix, tilt fix) pointing to `reports/2.0.0-comparison.md` (written in Phase 2). `schema.py` docstrings per D4.
+- **Must pass:** lint command clean on `pixel_to_world_converter tests`; fast tests green in both envs; `$D/python -c "import pixel_to_world_converter as p; assert p.__version__ == '2.0.0'"`.
+
+Phase 1 gate: lint clean; fast and data tests green in `gps-converter-env`; full suite green in `marlin-tracking`.
+
+### Phase 2: Real-video validation and before/after report (two WPs, one wave)
+
+Branch `wf-2-validation` off `main` after the Phase 1 merge.
+
+#### WP 2.1: Optical-flow validation
+
+- **Model:** Opus. **Wave:** 1.
+- **Owns:** `scripts/validate_optical_flow.py`, `tests/test_optical_flow.py` (marker `data`).
+- **Scope:** D11. For each of BB58_mob_m1, BB64_mob_m1 (tilted), BB65_mob_m2 and one hovering flight (BB69_stat_s1): sample frame pairs (stride a few frames, a few hundred pairs max to bound runtime), track sea-surface features (`cv2.goodFeaturesToTrack` + `calcOpticalFlowPyrLK`, excluding a margin around tracked fish from `corrected_combined_predictions`), project both ends with `build_frame_homographies`, and report the median ground velocity of the sea surface next to the drone's speed. Repeat with the alternative conventions (yaw sign flipped, image rotated 180, north-velocity sign flipped) by perturbing the inputs (sensor table or homography inputs), not the package. Output: a table per flight and convention to stdout and a CSV in an output folder given on the command line (outside the repo). The test asserts that D3 gives the smallest residual on each moving flight and that its residual is well below the drone speed (threshold from the measured numbers, justified in the report). If the sea texture yields too few features on a flight, report it rather than loosening the method.
+- **Must pass:** script runs on the four flights; test green; lint clean. If D3 does not win, stop and report (the phase returns to Phase 1).
+
+#### WP 2.2: Before/after comparison and report
+
+- **Model:** Sonnet. **Wave:** 1.
+- **Owns:** `scripts/compare_versions.py`, `reports/2.0.0-comparison.md`, `reports/2.0.0-comparison/` (PNGs).
+- **Scope:** D12-D15. Inputs: the corrected tracks per flight (columns `id,label,x,y,frame`; one label per id = most frequent non-NaN label), logs and videos from the sample folder. "Before": the converter at `41f28c0` from a git worktree of this repo outside the repo tree (path passed on the command line), imported in a subprocess or by `sys.path` so it cannot shadow the new code. "Delivered": `processed_tracks/world_coordinates/`. Rows are matched on `(frame, target_id)`; unmatched rows and input differences (delivered vs `41f28c0` on the same tracks) are counted and reported separately. Two views per D13 for both baselines. Plots: old vs new track positions for one level moving flight and for BB64; a per-flight bar of median position shift. Writes D15 corrected outputs and full tables to the output folder; the Markdown report summarises: what changed and why (plain words for biologists), what scripts must change (column meaning, angle), per-flight table, BB64 note, and where the corrected files are.
+- **Must pass:** script runs on all 14 flights end to end (report runtime); report renders (relative image links resolve); physical-view shift on straight-down flights is of the order found in the investigation (median below ~0.5 m, max below ~2 m) and BB64 shows the ~10 m tilt correction, otherwise explain; lint clean.
+
+Phase 2 gate: lint and all tests green in both envs. Then the user reads `reports/2.0.0-comparison.md`. On approval: merge, tag `v2.0.0`, push `main` and the tag (D8).
+
+### Phase 3: MarlinTracking on 2.0.0 (one WP)
+
+Repo `~/Desktop/01-Marlin-Tracking/MarlinTracking`; follow its `CLAUDE.md` (interpreter, GPU rules, `david-rework` integration branch, shared remote). Branch `wf-3-marlin` off `david-rework`. Commits `[WF 3.1] ...` naming pixel-to-world-converter 2.0.0 as the source (D16); no roadmap pointer in that repo. Its `.claude/settings.local.json` already sets `baseRef: head`.
+
+#### WP 3.1: Adopt converter 2.0.0
+
+- **Model:** Sonnet. **Wave:** 1.
+- **Owns:** `pyproject.toml` (pin), `marlin_pipeline/conversion/trajectory_video.py`, `marlin_pipeline/settings_record.py`, `marlin_pipeline/conversion/stage.py`, `marlin_pipeline/conversion/outlines.py` (docstrings only), `tests/test_conversion.py`, `tests/test_core.py` (settings record tests if any), `0_Notebooks/02-inference.ipynb` (markdown text only, if wording needs it).
+- **Scope:** pin `pixel-to-world-converter @ git+https://github.com/Aerius01/pixel-to-world-converter.git@v2.0.0` and reinstall it in `marlin-tracking`. `trajectory_video.py`: `avg_pos_x` is East, `avg_pos_y` North; drop the compensation and its comment. D9: `VideoSettings` gains `converter_version: str | None`; conversion writes it; `conversion_needed` also returns True when it differs from the installed version or is missing. Check `outlines.py` and the notebook text now hold (orientation counterclockwise from East, outlines in East/North metres) and fix any wording that does not. Tests: version mismatch and missing field trigger reconversion; trajectory video lat/lon of a known ENU offset lands on the right side of the reference.
+- **Must pass:** MarlinTracking lint and fast tests green; GPU suite green (orchestrator runs it once, warning the user about the monitor blank); a BB45 conversion through the notebook shows the trajectory plot consistent with the video (human check).
+
+Phase 3 gate: as above; push `david-rework` only with the user's go-ahead.
+
+## Carry-over notes
+
+- Roadmap draft → Phase 0: done (see Outcomes).
+- Phase 0 → 1: `CLAUDE.md` (local only) describes the old NED-like internals and `GIMBAL_PITCH_OFFSET`; the orchestrator rewrites it at the end of Phase 1.
+- Phase 0 → 1, worktrees: agent worktrees are created at `<repo>/.claude/worktrees/agent-<id>` on branch `worktree-agent-<id>`, from the main checkout's HEAD (verified). The untracked `CLAUDE.md` is absent from the worktree but still loaded into the agent's context from the parent directory, so workers see its stale frame description. Every Phase 1 brief must say that D1-D6 and the Interfaces contract override `CLAUDE.md` where they conflict.
+- Phase 0 → 1, lint before WP 1.3: `[tool.ruff]` config only lands in WP 1.3 (wave 2), so wave-1 "lint clean" means `$D/ruff check --select E,F,W,I,UP,B --line-length 120 --target-version py310 <paths>`. At `c1be07a` that reports 25 pre-existing errors in the package (11 I001, 6 B904, 5 UP006, W293, UP035, B028); WP 1.1 owns the package and clears them.
+- Phase 0 → 1, gitignore: `.gitignore` ignores `*.csv` and `data/`. WP 1.2 builds synthetic logs and tracks in code or under `tmp_path`; it must not rely on committed CSV fixtures (it does not own `.gitignore`).
+- Phase 0 → 1, dev extra: `pyproject.toml` `dev` currently lists `pytest`, `ruff`, `black`, `flake8`; WP 1.3 drops black and flake8 (D18).
+- Phase 1 → 2: before `41f28c0` can be imported for WP 2.2, create its worktree outside the repo tree (e.g. in the scratchpad) and pass its path.
+
+## Outcomes
+
+### Roadmap draft (2026-12-04)
+
+Investigation and three grill rounds in one session (Jev pre-filter on; rounds logged). User decisions: maths-style `angle`; README committed, `CLAUDE.md` never; release as tagged 2.0.0 after approval; before/after comparison added at the user's request, against both `41f28c0` and the delivered February 2026 outputs, reported in a committed Markdown report the user sends to the scientists; corrected outputs for the 14 flights saved with it; one roadmap in this repo, none in MarlinTracking. Orchestrator decisions shown to the user, no objection: roadmap ID `WF`, `gps-converter-env` for development plus the `marlin-tracking` env at the gate, ruff, Python >= 3.10, phase and wave split, WP models, independent test WP in parallel with the implementation. Added while writing the roadmap and flagged at hand-over: `ProjectionError` instead of the parallel-ray fallback (D6), the `geometry.py` interface contract, and the D11 rule that the DJI convention must beat its alternatives.
+
+### Phase 0: Baseline (2026-12-04)
+
+Orchestrator only, on `main`, nothing pushed.
+
+- `a736e92` `[WF 0] Commit README rewrite` (working-tree README committed as is, D17). `CLAUDE.md` added to `.git/info/exclude`.
+- `c1be07a` `[WF 0] Ignore .claude/ and add ruff to the dev extra.` `.claude/settings.local.json` = `{"worktree": {"baseRef": "head"}}` (local, ignored).
+- Roadmap commit `[WF 0] Add roadmap` follows; it is the **Phase 1 base** (`git log --grep "\[WF 0\] Add roadmap"`).
+- `gps-converter-env`: converter installed editable with `[dev]`; import resolves to the main checkout; ruff 0.17.6, pytest 9.2.0.
+- Baseline facts re-verified: env versions as listed under Environments (both envs; `marlin-tracking` has converter 1.0.0 and pytest 9.2.0); 14 logs and 14 videos in the sample folder; worktree base and `CLAUDE.md` loading checked with a probe agent (see carry-over notes).
+- No grill: Phase 0 had no open decisions.
