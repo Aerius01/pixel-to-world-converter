@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -102,6 +102,14 @@ class VideoMeta:
     width: int
     height: int
     num_frames: int
+
+
+@dataclass(frozen=True)
+class Checkout:
+    """A converter checkout and the package directory a runner importing it must report."""
+
+    root: Path
+    package_dir: Path
 
 
 @dataclass(frozen=True)
@@ -240,6 +248,15 @@ def read_tracks(path: Path) -> pd.DataFrame:
     return pd.read_csv(path)[TRACK_COLUMNS]
 
 
+def resolve_checkout(root: Path, flag: str) -> Checkout:
+    """The checkout at ``root`` (given as ``flag``), which must contain the converter package."""
+    resolved = root.resolve()
+    package_dir = (resolved / "pixel_to_world_converter").resolve()
+    if not (package_dir / "__init__.py").is_file():
+        raise ComparisonError(f"{flag} {resolved} has no pixel_to_world_converter package")
+    return Checkout(resolved, package_dir)
+
+
 # ---------------------------------------------------------------------------
 # Running the old version
 # ---------------------------------------------------------------------------
@@ -251,9 +268,7 @@ def run_external(root: Path, tracks: pd.DataFrame, log_path: Path, meta: VideoMe
         tracks_path = Path(tmp) / "tracks.csv"
         out_path = Path(tmp) / "external_out.csv"
         tracks.to_csv(tracks_path, index=False)
-        meta_json = json.dumps(
-            {"fps": meta.fps, "width": meta.width, "height": meta.height, "num_frames": meta.num_frames}
-        )
+        meta_json = json.dumps(asdict(meta))
         command = [sys.executable, "-I", "-c", EXTERNAL_RUNNER, str(root), str(tracks_path), str(log_path),
                    meta_json, str(out_path)]
         completed = subprocess.run(command, capture_output=True, text=True)
@@ -484,14 +499,15 @@ def frame_gap_table(results: list[FlightResult]) -> str:
                "Speed change, median (m/s)", "95th percentile (m/s)", "Largest (m/s)",
                "Heading change, median (deg)", "95th percentile (deg)", "Largest (deg)"]
     rows = []
+    gaps: list[FrameGapVelocity] = []
     for r in results:
         g = r.frame_gap
         if g is None:
             raise ComparisonError(f"No frame-gap result for {r.flight}")
+        gaps.append(g)
         rows.append([r.flight, f"{g.gap_steps:,}", f"{g.targets_with_gaps:,}", f"{g.rows_changed:,}",
                      _f(g.speed_mps.median), _f(g.speed_mps.p95), _f(g.speed_mps.maximum),
                      _f(g.heading_deg.median, 1), _f(g.heading_deg.p95, 1), _f(g.heading_deg.maximum, 1)])
-    gaps = [r.frame_gap for r in results if r.frame_gap is not None]
     rows.append(["**All flights**", f"{sum(g.gap_steps for g in gaps):,}",
                  f"{sum(g.targets_with_gaps for g in gaps):,}", f"{sum(g.rows_changed for g in gaps):,}",
                  "", "", "", "", "", ""])
@@ -508,7 +524,7 @@ def results_frame(results: list[FlightResult]) -> pd.DataFrame:
             "input_only_in_delivered": d.only_in_delivered, "input_only_in_old": d.only_in_old,
             "input_differing_rows": d.differing_rows, "input_label_differs": d.label_differs,
         }
-        gap: dict[str, float] = {}
+        gap: dict[str, int | float] = {}
         if r.frame_gap is not None:
             g = r.frame_gap
             gap = {
@@ -601,23 +617,21 @@ def plot_tracks(flight: str, old: pd.DataFrame, new: pd.DataFrame, path: Path) -
 # ---------------------------------------------------------------------------
 
 
-def run_checked(root: Path, package_dir: Path, tracks: pd.DataFrame, log_path: Path, meta: VideoMeta) -> pd.DataFrame:
+def run_checked(checkout: Checkout, tracks: pd.DataFrame, log_path: Path, meta: VideoMeta) -> pd.DataFrame:
     """``run_external`` plus the check that the imported package is the expected one."""
-    output, imported = run_external(root, tracks, log_path, meta)
-    if imported.parent != package_dir:
-        raise ComparisonError(f"Runner imported {imported}, expected a package under {package_dir}")
+    output, imported = run_external(checkout.root, tracks, log_path, meta)
+    if imported.parent != checkout.package_dir:
+        raise ComparisonError(f"Runner imported {imported}, expected a package under {checkout.package_dir}")
     return output
 
 
 def process_flight(
     flight: str,
     data_dir: Path,
-    before_root: Path,
+    before: Checkout,
     out_dir: Path,
     plots_dir: Path,
-    old_dir: Path,
-    coordinate_fix_root: Path | None,
-    coordinate_fix_dir: Path | None,
+    coordinate_fix: Checkout | None,
 ) -> FlightResult:
     """Convert one flight with both versions, compare, and write its outputs."""
     log_path = data_dir / "corrected_flight_logs" / f"{flight}.csv"
@@ -627,7 +641,7 @@ def process_flight(
     pitch = float(np.median(log[GIMBAL_PITCH_COLUMN]) / CONVERSION_FACTOR)
 
     start = time.perf_counter()
-    old = run_checked(before_root, old_dir, tracks, log_path, meta)
+    old = run_checked(before, tracks, log_path, meta)
     seconds_old = time.perf_counter() - start
 
     start = time.perf_counter()
@@ -635,9 +649,8 @@ def process_flight(
     seconds_new = time.perf_counter() - start
 
     gap: FrameGapVelocity | None = None
-    if coordinate_fix_root is not None and coordinate_fix_dir is not None:
-        coordinate_fix = run_checked(coordinate_fix_root, coordinate_fix_dir, tracks, log_path, meta)
-        gap = frame_gap_velocity(coordinate_fix, new, tracks)
+    if coordinate_fix is not None:
+        gap = frame_gap_velocity(run_checked(coordinate_fix, tracks, log_path, meta), new, tracks)
 
     delivered = pd.read_csv(data_dir / "processed_tracks" / "world_coordinates" / f"{flight}_world_trajectory.csv")
 
@@ -700,25 +713,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     started = time.perf_counter()
-    before_root = args.before.resolve()
-    old_dir = (before_root / "pixel_to_world_converter").resolve()
+    before = resolve_checkout(args.before, "--before")
     new_dir = Path(pixel_to_world_converter.__file__).resolve().parent
-    print(f"before package: {old_dir}")
+    print(f"before package: {before.package_dir}")
     print(f"new package:    {new_dir}")
-    if not (old_dir / "__init__.py").is_file():
-        raise ComparisonError(f"--before {before_root} has no pixel_to_world_converter package")
-    if old_dir == new_dir:
-        raise ComparisonError(f"Before and new are the same package directory ({new_dir}); refusing to run")
-
-    coordinate_fix_root = args.coordinate_fix.resolve() if args.coordinate_fix else None
-    coordinate_fix_dir = None
-    if coordinate_fix_root is not None:
-        coordinate_fix_dir = (coordinate_fix_root / "pixel_to_world_converter").resolve()
-        print(f"coordinate-fix package: {coordinate_fix_dir}")
-        if not (coordinate_fix_dir / "__init__.py").is_file():
-            raise ComparisonError(f"--coordinate-fix {coordinate_fix_root} has no pixel_to_world_converter package")
-        if len({old_dir, new_dir, coordinate_fix_dir}) != 3:
-            raise ComparisonError(f"Package directories must all differ: {old_dir}, {new_dir}, {coordinate_fix_dir}")
+    coordinate_fix = resolve_checkout(args.coordinate_fix, "--coordinate-fix") if args.coordinate_fix else None
+    package_dirs = [before.package_dir, new_dir]
+    if coordinate_fix is not None:
+        print(f"coordinate-fix package: {coordinate_fix.package_dir}")
+        package_dirs.append(coordinate_fix.package_dir)
+    if len(set(package_dirs)) != len(package_dirs):
+        raise ComparisonError(f"Package directories must all differ: {', '.join(map(str, package_dirs))}")
 
     data_dir = resolve_data_dir(args.data)
     out_dir = args.out.resolve()
@@ -730,9 +735,7 @@ def main(argv: list[str] | None = None) -> None:
 
     results: list[FlightResult] = []
     for flight in list_flights(data_dir):
-        result = process_flight(
-            flight, data_dir, before_root, out_dir, plots_dir, old_dir, coordinate_fix_root, coordinate_fix_dir
-        )
+        result = process_flight(flight, data_dir, before, out_dir, plots_dir, coordinate_fix)
         results.append(result)
         print(f"{flight}: {result.rows_new:,} rows, old {result.seconds_old:.1f} s, new {result.seconds_new:.1f} s")
 
@@ -745,7 +748,7 @@ def main(argv: list[str] | None = None) -> None:
         "unmatched_rows": unmatched_table(results),
         "input_differences": input_difference_table(results),
     }
-    if coordinate_fix_root is not None:
+    if coordinate_fix is not None:
         sections["frame_gap_velocity"] = frame_gap_table(results)
     for name, text in sections.items():
         (tables / f"{name}.md").write_text(text)
