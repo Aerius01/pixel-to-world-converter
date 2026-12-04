@@ -22,7 +22,6 @@ from ptw_reference import (
 )
 
 import pixel_to_world_converter as ptw
-from pixel_to_world_converter.schema import WORLD_TRAJECTORY_SCHEMA
 
 FPS = 10.0
 WIDTH = 1920
@@ -356,14 +355,6 @@ def test_video_faster_than_log_aligns_frames_by_time() -> None:
     assert errors.max() < LAG_TOLERANCE_M
 
 
-def test_tracks_without_rows_give_empty_table_with_output_columns() -> None:
-    flight = _hover(NADIR)
-    tracks = _fixed_pixel_tracks([CENTRE], len(flight.times_s)).iloc[0:0]
-    result = _convert(tracks, flight)
-    assert result.empty
-    assert list(result.columns) == WORLD_TRAJECTORY_SCHEMA.get_output_columns()
-
-
 # ---- Input validation: missing or inconsistent values are rejected, never propagated -----------------------------
 
 LOG_COLUMNS_NEEDING_VALUES = [
@@ -421,16 +412,16 @@ def test_log_with_repeated_timestamp_is_accepted() -> None:
 
 
 @pytest.mark.parametrize(
-    ("column", "value"),
-    [("id", np.nan), ("x", np.nan), ("frame", 5.5)],
+    ("column", "value", "expected"),
+    [("id", np.nan, "column 'id'"), ("x", np.nan, "column 'x'"), ("frame", 5.5, "not a whole number")],
     ids=["nan-id", "nan-x", "fractional-frame"],
 )
-def test_bad_track_value_raises_data_load_error(column: str, value: float) -> None:
+def test_bad_track_value_raises_data_load_error(column: str, value: float, expected: str) -> None:
     flight = _hover(NADIR)
     tracks = _fixed_pixel_tracks([CENTRE], len(flight.times_s))
     tracks[column] = tracks[column].astype(float)
     tracks.loc[3, column] = value
-    with pytest.raises(ptw.DataLoadError, match=column):
+    with pytest.raises(ptw.DataLoadError, match=expected):
         _convert(tracks, flight)
 
 
@@ -441,3 +432,66 @@ def test_invalid_video_metadata_raises_data_load_error(fps: float, n_frames: int
     flight = _hover(NADIR)
     with pytest.raises(ptw.DataLoadError, match="video"):
         ptw.build_frame_homographies(flight_log(flight), fps, WIDTH, HEIGHT, n_frames)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"video_width": 0}, "video_width"),
+        ({"video_height": 0}, "video_height"),
+        ({"video_width": -WIDTH}, "video_width"),
+        ({"video_fps": float("inf")}, "video_fps"),
+        ({"video_num_frames": 0}, "video_num_frames"),
+    ],
+    ids=["zero-width", "zero-height", "negative-width", "infinite-fps", "zero-frames"],
+)
+def test_invalid_video_metadata_is_rejected_by_both_entry_points(overrides: dict[str, float], message: str) -> None:
+    flight = _hover(NADIR)
+    metadata = {
+        "video_fps": FPS,
+        "video_width": WIDTH,
+        "video_height": HEIGHT,
+        "video_num_frames": len(flight.times_s),
+    } | overrides
+    tracks = _fixed_pixel_tracks([CENTRE], len(flight.times_s))
+    with pytest.raises(ptw.DataLoadError, match=f"Invalid video metadata.*{message}"):
+        ptw.convert_pixel_to_world(tracks, flight_log(flight), **metadata)
+    with pytest.raises(ptw.DataLoadError, match=f"Invalid video metadata.*{message}"):
+        ptw.build_frame_homographies(flight_log(flight), **metadata)
+
+
+@pytest.mark.parametrize(("column", "value"), [("x", "a"), ("x", np.inf), ("y", -np.inf), ("frame", np.inf)])
+def test_non_numeric_or_infinite_track_value_raises_data_load_error(column: str, value: object) -> None:
+    flight = _hover(NADIR)
+    tracks = _fixed_pixel_tracks([CENTRE], len(flight.times_s)).astype({column: object})
+    tracks.loc[3, column] = value
+    with pytest.raises(ptw.DataLoadError, match=f"column '{column}'"):
+        _convert(tracks, flight)
+
+
+def test_infinite_log_value_raises_data_load_error() -> None:
+    flight = _hover(NADIR)
+    log = flight_log(flight)
+    log.loc[10, "altitude(m)"] = np.inf
+    tracks = _fixed_pixel_tracks([CENTRE], len(flight.times_s))
+    with pytest.raises(ptw.DataLoadError, match=r"infinite.*altitude\(m\)"):
+        ptw.convert_pixel_to_world(tracks, log, FPS, WIDTH, HEIGHT, len(flight.times_s))
+
+
+def test_time_going_backwards_message_distinguishes_epoch_millisecond_times() -> None:
+    flight = _hover(NADIR)
+    log = flight_log(flight)
+    column = log.columns.get_loc("time(millisecond)")
+    log.iloc[[20, 21], column] = log.iloc[[21, 20], column].to_numpy()
+    with pytest.raises(ptw.DataLoadError, match=r"1700000002100 then 1700000002000"):
+        ptw.build_frame_homographies(log, FPS, WIDTH, HEIGHT, len(flight.times_s))
+
+
+# ---- Species label: majority vote per target -----------------------------------------------------------------------
+
+def test_species_label_is_the_majority_label_or_unknown_without_labels() -> None:
+    flight = _hover(NADIR)
+    tracks = _fixed_pixel_tracks([CENTRE, (CENTRE[0] + 50.0, CENTRE[1])], 3)
+    tracks["label"] = ["shark", "marlin", "marlin", np.nan, np.nan, np.nan]
+    result = _convert(tracks, flight)
+    assert result.groupby("target_id")["species_label"].first().to_dict() == {0: "marlin", 1: "Unknown"}

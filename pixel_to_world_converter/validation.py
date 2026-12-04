@@ -20,6 +20,32 @@ def _require_columns(df, schema, description):
         raise DataLoadError(error_msg)
 
 
+def validate_video_metadata(
+    video_fps: float, video_num_frames: int, video_width: int | None = None, video_height: int | None = None
+) -> None:
+    """
+    Check the video metadata passed alongside the tables.
+
+    Raises:
+        DataLoadError: Unless video_fps is finite and > 0, video_num_frames >= 1 and,
+            where given, video_width and video_height are >= 1
+    """
+    problems = []
+    if not (np.isfinite(video_fps) and video_fps > 0):
+        problems.append("video_fps must be finite and > 0")
+    if not video_num_frames >= 1:
+        problems.append("video_num_frames must be >= 1")
+    if video_width is not None and not video_width >= 1:
+        problems.append("video_width must be >= 1")
+    if video_height is not None and not video_height >= 1:
+        problems.append("video_height must be >= 1")
+    if problems:
+        raise DataLoadError(
+            f"Invalid video metadata: {'; '.join(problems)}; got video_fps={video_fps}, "
+            f"video_num_frames={video_num_frames}, video_width={video_width}, video_height={video_height}"
+        )
+
+
 def prepare_image_tracks(image_tracks_df: pd.DataFrame, video_num_frames: int) -> pd.DataFrame:
     """
     Check the image tracks table and keep only its required columns.
@@ -33,17 +59,25 @@ def prepare_image_tracks(image_tracks_df: pd.DataFrame, video_num_frames: int) -
 
     Raises:
         DataLoadError: If required columns are missing, id, x, y or frame has missing
-            values, a frame is not a whole number, or a track frame is outside
+            or non-numeric values, x, y or frame is infinite, a frame is not a whole number, or a track frame is outside
             0..video_num_frames - 1
     """
     _require_columns(image_tracks_df, IMAGE_TRACKS_SCHEMA, "Image tracks")
     tracks = image_tracks_df[IMAGE_TRACKS_SCHEMA.get_required_columns()].reset_index(drop=True)
+    tracks = tracks.assign(**{column: pd.to_numeric(tracks[column], errors='coerce') for column in ('x', 'y', 'frame')})
     for column in ('id', 'x', 'y', 'frame'):
         missing = tracks[column].isna().to_numpy()
         if missing.any():
             raise DataLoadError(
-                f"Image tracks have {int(missing.sum())} missing values in column '{column}' "
+                f"Image tracks have {int(missing.sum())} missing or non-numeric values in column '{column}' "
                 f"(first at row {int(np.flatnonzero(missing)[0])}); id, x, y and frame must be filled in every row"
+            )
+    for column in ('x', 'y', 'frame'):
+        infinite = np.isinf(tracks[column].to_numpy(dtype=np.float64))
+        if infinite.any():
+            raise DataLoadError(
+                f"Image tracks have infinite values in column '{column}' "
+                f"(first at row {int(np.flatnonzero(infinite)[0])})"
             )
     raw_frames = tracks['frame'].to_numpy(dtype=np.float64)
     fractional = raw_frames != np.floor(raw_frames)
@@ -78,7 +112,7 @@ def prepare_drone_log(sensor_data_df):
 
     Raises:
         DataLoadError: If required columns are missing or not numeric, the log has no
-            rows or missing values, or the time column decreases
+            rows, missing or infinite values, or the time column decreases
     """
     _require_columns(sensor_data_df, DRONE_LOG_SCHEMA, "Drone log")
     try:
@@ -97,12 +131,17 @@ def prepare_drone_log(sensor_data_df):
         raise DataLoadError(
             f"Drone log has missing values ({details}); every required column must be filled in every row"
         )
+    infinite_counts = np.isinf(prepared).sum()
+    infinite_counts = infinite_counts[infinite_counts > 0]
+    if not infinite_counts.empty:
+        details = ", ".join(f"{column}: {count}" for column, count in infinite_counts.items())
+        raise DataLoadError(f"Drone log has infinite values ({details}); every required column must be finite")
     times = prepared[DRONE_LOG_SCHEMA.time_col].to_numpy()
     backwards = np.flatnonzero(np.diff(times) < 0)
     if backwards.size:
         row = int(backwards[0]) + 1
         raise DataLoadError(
             f"Drone log {DRONE_LOG_SCHEMA.time_col} decreases at row {row}: "
-            f"{times[row - 1]:g} then {times[row]:g}; times must not go backwards"
+            f"{times[row - 1]:.0f} then {times[row]:.0f}; times must not go backwards"
         )
     return prepared

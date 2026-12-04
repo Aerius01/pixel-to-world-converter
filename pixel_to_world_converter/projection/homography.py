@@ -16,7 +16,9 @@ def project_bbox(cx: float, cy: float, w: float, h: float, H: NDArray[np.float64
         cy: bounding box center y in pixels
         w: bounding box width in pixels
         h: bounding box height in pixels
-        H: (3, 3) ground-plane homography from build_frame_homographies / compute_homographies
+        H: (3, 3) ground-plane homography from build_frame_homographies / compute_homographies.
+            Valid ground pixels have w < 0 in these homographies, so H must not be rescaled by a
+            negative factor (e.g. H / H[2, 2], which flips the sign); a positively scaled H is fine.
 
     Returns:
         ndarray of shape (4, 2): ENU (East, North) metres of the four corners,

@@ -22,7 +22,7 @@ from .geometry import estimate_camera_poses, ground_homography, intrinsic_matrix
 from .preprocessing import enu_origin
 from .projection import TrajectoryProcessor, extract_species_label, prepare_pixel_tracks
 from .schema import WORLD_TRAJECTORY_SCHEMA
-from .validation import prepare_drone_log, prepare_image_tracks
+from .validation import prepare_drone_log, prepare_image_tracks, validate_video_metadata
 
 
 def convert_pixel_to_world(
@@ -54,12 +54,15 @@ def convert_pixel_to_world(
 
     Raises:
         DataLoadError: If a table lacks required columns, the drone log has
-            non-numeric or missing values in them or decreasing times, the
-            tracks have missing id/x/y/frame or fractional frames, a track frame is outside
-            0..video_num_frames - 1, or the video frame rate or frame count is not positive
+            non-numeric, missing or infinite values in them or decreasing times, the
+            tracks have missing, non-numeric or infinite x/y/frame, a missing id or fractional frames,
+            a track frame is outside 0..video_num_frames - 1, or the video metadata
+            is invalid (fps not finite and positive,
+            frame count, width or height below 1)
         ProjectionError: If a detection cannot be projected onto the sea plane
             (the message names the target, frame and pixel); the conversion is aborted
     """
+    validate_video_metadata(video_fps, video_num_frames, video_width, video_height)
     image_tracks_df = prepare_image_tracks(image_tracks_df, video_num_frames)
     sensor_data_df = prepare_drone_log(sensor_data_df)
 
@@ -89,6 +92,10 @@ def build_frame_homographies(
     Each H maps pixels to ENU (East, North) metres on the plane z = ground_z:
     [E, N, w] = H @ [u, v, 1], position = (E / w, N / w).
 
+    Valid ground pixels have w < 0 in these homographies, so H must not be rescaled
+    by a negative factor (e.g. H / H[2, 2], which flips the sign of w and makes
+    project_bbox reject every box); a positively scaled H is fine.
+
     Args:
         sensor_data_df: Drone log (see DRONE_LOG_SCHEMA); row 0 = video frame 0
         video_fps: Video frame rate (frames per second)
@@ -101,11 +108,12 @@ def build_frame_homographies(
         ndarray of shape (video_num_frames, 3, 3). Apply with project_bbox().
 
     Raises:
-        DataLoadError: If the drone log lacks required columns, has non-numeric
-            values or missing values in them, times that decrease, or the video frame
-            rate or frame count is not positive
+        DataLoadError: If the drone log lacks required columns, has non-numeric,
+            missing or infinite values in them, times that decrease, or invalid video
+            metadata (fps, frame count, width or height)
         ProjectionError: If the camera is not above ground_z in some frame
     """
+    validate_video_metadata(video_fps, video_num_frames, video_width, video_height)
     poses = estimate_camera_poses(sensor_data_df, video_fps, video_num_frames)
     k_inv = np.linalg.inv(intrinsic_matrix(video_width, video_height))
     homographies = np.zeros((video_num_frames, 3, 3))

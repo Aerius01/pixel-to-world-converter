@@ -14,10 +14,10 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from .config import CONVERSION_FACTOR, FOCAL_LENGTH, RAY_PARALLEL_TOLERANCE, SENSOR_WIDTH
-from .errors import DataLoadError, ProjectionError
+from .errors import ProjectionError
 from .pose_estimation.smoothing import smoothed_positions
 from .preprocessing import align_frames_to_sensors, log_positions_enu, log_velocities_enu
-from .validation import prepare_drone_log
+from .validation import prepare_drone_log, validate_video_metadata
 
 # Optical frame (x right, y down, z forward) to gimbal body frame (x forward, y right, z down).
 # Columns are the optical axes expressed in the body frame.
@@ -157,11 +157,7 @@ def estimate_camera_poses(sensor_data_df: pd.DataFrame, video_fps: float, video_
         DataLoadError: If the drone log lacks required columns, has non-numeric values
             in them, or have missing values, or the video frame rate or frame count is not positive.
     """
-    if not video_fps > 0 or video_num_frames < 1:
-        raise DataLoadError(
-            f"Invalid video metadata: video_fps must be > 0 and video_num_frames >= 1, "
-            f"got video_fps={video_fps} and video_num_frames={video_num_frames}"
-        )
+    validate_video_metadata(video_fps, video_num_frames)
     sensor_data_df = prepare_drone_log(sensor_data_df)
 
     # Stage 1: nearest sensor row per frame
