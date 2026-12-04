@@ -116,6 +116,15 @@ def estimate_camera_poses(sensor_data_df: pd.DataFrame, video_fps: float,
 
 Branch `wf-1-frame` off `main` after Phase 0.
 
+Grill (Phase 1, 2026-12-04; all accepted as recommended):
+
+- G1: `intrinsic_matrix`: `fx = fy = FOCAL_LENGTH * video_width / SENSOR_WIDTH`, principal point `(video_width / 2, video_height / 2)` (as 1.x).
+- G2: camera height not above `ground_z` (`camera_position[2] - ground_z <= 0`): both `pixel_to_ground` and `ground_homography` raise `ProjectionError` with the height in the message (pipeline adds the frame).
+- G3: `prepare_pixel_tracks` keeps rounding track pixels to integers (D7).
+- G4: `estimate_camera_poses` and `CameraPoses` live in `geometry.py`.
+- G5: `tests/test_pipeline.py` imports only the public package API (`pixel_to_world_converter.<name>`), so it runs on the old base.
+- G6: a `ProjectionError` in `convert_pixel_to_world` aborts the conversion (D6), it does not drop the detection.
+
 #### WP 1.1: ENU frame and camera model
 
 - **Model:** Opus. **Wave:** 1.
