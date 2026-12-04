@@ -14,7 +14,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from ..config import MAX_VELOCITY, VELOCITY_BUFFER_SIZE
-from ..errors import ProjectionError
+from ..errors import DataLoadError, ProjectionError
 from ..geometry import CameraPoses, pixel_to_ground, pixels_to_ground
 from ..preprocessing import EnuOrigin
 
@@ -54,7 +54,14 @@ def step_velocities(
 
     Returns:
         (n - 1, 3) step velocities in m/s
+
+    Raises:
+        DataLoadError: If frames do not strictly increase.
     """
+    bad = np.flatnonzero(np.diff(frames) <= 0)
+    if bad.size:
+        i = int(bad[0])
+        raise DataLoadError(f"Frames must strictly increase, got {frames[i]} followed by {frames[i + 1]}")
     padded = np.zeros((len(positions), 3))
     padded[:, : positions.shape[1]] = positions
     durations = np.diff(frames) * time_per_frame_s

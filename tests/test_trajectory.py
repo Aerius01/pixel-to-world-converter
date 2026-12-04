@@ -141,3 +141,9 @@ def test_interleaved_targets_with_increasing_frames_are_accepted() -> None:
         'id': [1, 2, 1, 2], 'x': [0.0] * 4, 'y': [0.0] * 4, 'frame': [5, 1, 6, 2], 'label': ['a'] * 4,
     })
     assert len(prepare_image_tracks(tracks, video_num_frames=20)) == 4
+
+
+def test_step_velocities_rejects_repeated_frame() -> None:
+    positions = np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]])
+    with pytest.raises(DataLoadError, match="strictly increase.*5 followed by 5"):
+        step_velocities(positions, np.array([4, 5, 5]), 1 / 30)

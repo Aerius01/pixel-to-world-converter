@@ -155,8 +155,10 @@ def pixels_to_ground(
     valid = (heights > 0) & (directions[:, 2] < -RAY_PARALLEL_TOLERANCE)
     if not valid.all():
         first = int(np.flatnonzero(~valid)[0])
-        # Same ray computation as the batch, so the scalar function always raises here.
+        # Same ray computation as the batch, so the scalar function is expected to raise here;
+        # if it does not, raise anyway so rays that miss the plane never yield points.
         pixel_to_ground(pixels[first], camera_positions[first], rotations[first], k_inv, ground_z)
+        raise ProjectionError(f"Pixel {tuple(pixels[first])} failed the batch ground check but passed the scalar check")
     points = camera_positions + (heights / -directions[:, 2])[:, None] * directions
     points[:, 2] = ground_z
     return points
