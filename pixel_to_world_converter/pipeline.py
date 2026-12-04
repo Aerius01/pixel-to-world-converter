@@ -19,7 +19,9 @@ from numpy.typing import NDArray
 
 from .errors import ProjectionError
 from .geometry import estimate_camera_poses, ground_homography, intrinsic_matrix
+from .preprocessing import enu_origin
 from .projection import TrajectoryProcessor, extract_species_label, prepare_pixel_tracks
+from .schema import WORLD_TRAJECTORY_SCHEMA
 from .validation import prepare_drone_log, prepare_image_tracks
 
 
@@ -57,20 +59,19 @@ def convert_pixel_to_world(
         ProjectionError: If a detection cannot be projected onto the sea plane
             (the message names the target, frame and pixel); the conversion is aborted
     """
-    image_tracks_df = prepare_image_tracks(image_tracks_df)
+    image_tracks_df = prepare_image_tracks(image_tracks_df, video_num_frames)
     sensor_data_df = prepare_drone_log(sensor_data_df)
 
     poses = estimate_camera_poses(sensor_data_df, video_fps, video_num_frames)
     k_inv = np.linalg.inv(intrinsic_matrix(video_width, video_height))
-    gps_reference = (float(sensor_data_df['latitude'].iloc[0]), float(sensor_data_df['longitude'].iloc[0]), 0.0)
-    processor = TrajectoryProcessor(poses=poses, k_inv=k_inv, video_fps=video_fps, gps_reference=gps_reference)
+    processor = TrajectoryProcessor(poses=poses, k_inv=k_inv, video_fps=video_fps, origin=enu_origin(sensor_data_df))
 
     records = []
     for target_id, target_rows in image_tracks_df.groupby('id', sort=False):
         records.extend(processor.process_target(
             target_id, prepare_pixel_tracks(target_rows), extract_species_label(target_rows)
         ))
-    return pd.DataFrame(records)
+    return pd.DataFrame(records, columns=WORLD_TRAJECTORY_SCHEMA.get_output_columns())
 
 
 def build_frame_homographies(

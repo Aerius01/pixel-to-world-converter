@@ -5,10 +5,13 @@ The world frame is East-North-Up (ENU), origin at the first log row's latitude a
 longitude at altitude 0 (sea level).
 
 Key functions:
+- enu_origin: The ENU origin of a log
 - align_frames_to_sensors: Map each video frame to the nearest sensor measurement
 - log_positions_enu: GPS positions as ENU metres
 - log_velocities_enu: Logged NED velocities as ENU metres per second
 """
+
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -16,9 +19,31 @@ import pymap3d as pm
 from numpy.typing import NDArray
 
 
+@dataclass(frozen=True)
+class EnuOrigin:
+    """Geodetic origin of the ENU frame (degrees, metres above the WGS84 ellipsoid)."""
+
+    latitude: float
+    longitude: float
+    altitude: float = 0.0
+
+
+@dataclass(frozen=True)
+class FrameAlignment:
+    """Per-frame sensor alignment."""
+
+    sensor_index: NDArray[np.intp]  # nearest sensor row per frame
+    has_measurement: NDArray[np.bool_]  # True where that row is within one frame time of the frame
+
+
+def enu_origin(sensor_df: pd.DataFrame) -> EnuOrigin:
+    """ENU origin: the first log row's latitude/longitude at altitude 0 (sea level)."""
+    return EnuOrigin(latitude=float(sensor_df['latitude'].iloc[0]), longitude=float(sensor_df['longitude'].iloc[0]))
+
+
 def align_frames_to_sensors(
     video_fps: float, video_num_frames: int, sensor_data_df: pd.DataFrame
-) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.intp]]:
+) -> FrameAlignment:
     """
     Map each video frame to its nearest sensor measurement timestamp.
 
@@ -32,9 +57,8 @@ def align_frames_to_sensors(
         sensor_data_df: DataFrame with 'time(millisecond)' column
 
     Returns:
-        (frame_times, sensor_times, frame_to_sensor_idx): frame times in seconds
-        (n_frames,), sensor times in seconds from the first row, and the sensor row
-        index for each frame (n_frames,)
+        FrameAlignment: the sensor row index for each frame (n_frames,) and whether
+        that row lies within one frame time of the frame
     """
     frame_duration = 1.0 / video_fps
     frame_times = np.arange(video_num_frames) * frame_duration
@@ -53,15 +77,16 @@ def align_frames_to_sensors(
 
     frame_to_sensor_idx = np.where(left_dist <= right_dist, left_idx, right_idx)
 
-    return frame_times, sensor_times, frame_to_sensor_idx
+    has_measurement = np.abs(sensor_times[frame_to_sensor_idx] - frame_times) < frame_duration
+    return FrameAlignment(sensor_index=frame_to_sensor_idx, has_measurement=has_measurement)
 
 
 def log_positions_enu(sensor_df: pd.DataFrame) -> NDArray[np.float64]:
     """
     Convert the log's GPS positions to ENU metres (WGS84, via pymap3d).
 
-    Origin: first row's latitude/longitude at altitude 0, so z is the height above
-    the sea (`altitude(m)` is treated as height above the sea).
+    Origin: `enu_origin`, so z is the height above the sea (`altitude(m)` is treated
+    as height above the sea).
 
     Args:
         sensor_df: DataFrame with columns [latitude, longitude, altitude(m)]
@@ -69,13 +94,14 @@ def log_positions_enu(sensor_df: pd.DataFrame) -> NDArray[np.float64]:
     Returns:
         ndarray (n_rows, 3) of [east, north, up] in metres
     """
+    origin = enu_origin(sensor_df)
     lats = sensor_df['latitude'].to_numpy(dtype=np.float64)
     lons = sensor_df['longitude'].to_numpy(dtype=np.float64)
     alts = sensor_df['altitude(m)'].to_numpy(dtype=np.float64)
 
     east, north, up = pm.geodetic2enu(
         lats, lons, alts,
-        lats[0], lons[0], 0.0,
+        origin.latitude, origin.longitude, origin.altitude,
         ell=pm.Ellipsoid.from_name("wgs84"),
         deg=True,
     )

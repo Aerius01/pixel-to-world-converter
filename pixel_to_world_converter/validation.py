@@ -5,6 +5,9 @@ The pipeline functions accept DataFrames directly, so the checks live here rathe
 than in the file-based wrappers: whichever entry point is used, the same checks run.
 """
 
+import numpy as np
+import pandas as pd
+
 from .errors import DataLoadError
 from .schema import DRONE_LOG_SCHEMA, IMAGE_TRACKS_SCHEMA
 
@@ -17,21 +20,32 @@ def _require_columns(df, schema, description):
         raise DataLoadError(error_msg)
 
 
-def prepare_image_tracks(image_tracks_df):
+def prepare_image_tracks(image_tracks_df: pd.DataFrame, video_num_frames: int) -> pd.DataFrame:
     """
     Check the image tracks table and keep only its required columns.
 
     Args:
         image_tracks_df: DataFrame with at least the IMAGE_TRACKS_SCHEMA columns
+        video_num_frames: Total number of frames in the video
 
     Returns:
         pd.DataFrame: The required columns only, indexed from 0
 
     Raises:
-        DataLoadError: If required columns are missing
+        DataLoadError: If required columns are missing, or a track frame is outside
+            0..video_num_frames - 1
     """
     _require_columns(image_tracks_df, IMAGE_TRACKS_SCHEMA, "Image tracks")
-    return image_tracks_df[IMAGE_TRACKS_SCHEMA.get_required_columns()].reset_index(drop=True)
+    tracks = image_tracks_df[IMAGE_TRACKS_SCHEMA.get_required_columns()].reset_index(drop=True)
+    frames = tracks['frame'].to_numpy().astype(int)
+    outside = (frames < 0) | (frames >= video_num_frames)
+    if outside.any():
+        first = int(np.flatnonzero(outside)[0])
+        raise DataLoadError(
+            f"Target {tracks['id'].iloc[first]}: track frame {frames[first]} is outside "
+            f"the video's frames 0..{video_num_frames - 1}"
+        )
+    return tracks
 
 
 def prepare_drone_log(sensor_data_df):

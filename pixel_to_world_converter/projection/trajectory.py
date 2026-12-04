@@ -15,8 +15,9 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from ..config import MAX_VELOCITY, POSITION_BUFFER_SIZE, VELOCITY_BUFFER_SIZE
-from ..errors import DataLoadError, ProjectionError
+from ..errors import ProjectionError
 from ..geometry import CameraPoses, pixel_to_ground
+from ..preprocessing import EnuOrigin
 
 
 class TrajectoryRecord(TypedDict):
@@ -86,38 +87,32 @@ class TrajectoryProcessor:
         poses: CameraPoses,
         k_inv: NDArray[np.float64],
         video_fps: float,
-        gps_reference: tuple[float, float, float],
+        origin: EnuOrigin,
     ) -> None:
         """
         Args:
             poses: Per-frame camera positions and camera-to-world rotations (ENU)
             k_inv: Inverse camera intrinsic matrix
             video_fps: Video frame rate (frames per second)
-            gps_reference: (latitude, longitude, altitude) of the ENU origin
+            origin: Geodetic origin of the ENU frame
         """
         self.poses = poses
         self.k_inv = k_inv
         self.time_per_frame_ms = 1000.0 / video_fps
-        self.gps_reference = gps_reference
+        self.origin = origin
 
     def _project(self, target_id: Hashable, pixel: NDArray[np.float64], frame_num: int) -> NDArray[np.float64]:
         """
         Ground (E, N) point of one pixel in one frame.
 
         Raises:
-            DataLoadError: If frame_num is not a frame of the video
             ProjectionError: If the pixel cannot be projected onto the sea plane
         """
-        n_frames = len(self.poses.positions)
-        if not 0 <= frame_num < n_frames:
-            raise DataLoadError(
-                f"Target {target_id}: track frame {frame_num} is outside the video's frames 0..{n_frames - 1}"
-            )
         try:
             return pixel_to_ground(pixel, self.poses.positions[frame_num], self.poses.rotations[frame_num], self.k_inv)
         except ProjectionError as error:
             raise ProjectionError(
-                f"Target {target_id}, frame {frame_num}, pixel ({pixel[0]}, {pixel[1]}): {error}"
+                f"Target {target_id}, frame {frame_num}: {error}"
             ) from error
 
     def process_target(
@@ -139,7 +134,6 @@ class TrajectoryProcessor:
             One record per detection
 
         Raises:
-            DataLoadError: If a detection's frame is outside the video's frames
             ProjectionError: If a detection cannot be projected onto the sea plane
         """
         update_position, _ = create_rolling_buffer(POSITION_BUFFER_SIZE)
@@ -171,9 +165,9 @@ class TrajectoryProcessor:
                 frame=int(frame_nums[i]),
                 target_id=target_id,
                 species_label=species_label,
-                ref_latitude=self.gps_reference[0],
-                ref_longitude=self.gps_reference[1],
-                ref_altitude=self.gps_reference[2],
+                ref_latitude=self.origin.latitude,
+                ref_longitude=self.origin.longitude,
+                ref_altitude=self.origin.altitude,
             ))
         return records
 
@@ -197,7 +191,5 @@ def prepare_pixel_tracks(target_df: pd.DataFrame) -> pd.DataFrame:
 
 def extract_species_label(target_rows: pd.DataFrame) -> str:
     """Most common label of a target (majority vote), or "Unknown" when there is none."""
-    if 'label' not in target_rows.columns or len(target_rows) == 0:
-        return "Unknown"
     mode_result = target_rows['label'].mode()
     return str(mode_result.iloc[0]) if len(mode_result) > 0 else "Unknown"

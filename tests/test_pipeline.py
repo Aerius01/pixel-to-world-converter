@@ -22,6 +22,7 @@ from ptw_reference import (
 )
 
 import pixel_to_world_converter as ptw
+from pixel_to_world_converter.schema import WORLD_TRAJECTORY_SCHEMA
 
 FPS = 10.0
 WIDTH = 1920
@@ -272,23 +273,22 @@ def test_homographies_agree_with_trajectory_positions() -> None:
         np.testing.assert_allclose(mapped, [row.avg_pos_x, row.avg_pos_y], atol=1e-6)
 
 
+def _corners(cx: float, cy: float, w: float, h: float) -> list[tuple[float, float]]:
+    """Box corners in project_bbox order: top-left, top-right, bottom-right, bottom-left."""
+    return [(cx - w / 2, cy - h / 2), (cx + w / 2, cy - h / 2), (cx + w / 2, cy + h / 2), (cx - w / 2, cy + h / 2)]
+
+
 def test_project_bbox_maps_corners_through_homography() -> None:
     homography = _homographies(_hover(Gimbal(roll=0.0, pitch=-60.0, yaw=30.0)))[0]
     cx, cy, w, h = 900.0, 600.0, 80.0, 40.0
     corners = ptw.project_bbox(cx, cy, w, h, homography)
-    expected = [
-        _apply(homography, (cx - w / 2, cy - h / 2)),
-        _apply(homography, (cx + w / 2, cy - h / 2)),
-        _apply(homography, (cx + w / 2, cy + h / 2)),
-        _apply(homography, (cx - w / 2, cy + h / 2)),
-    ]
+    expected = [_apply(homography, corner) for corner in _corners(cx, cy, w, h)]
     assert corners.shape == (4, 2)
     np.testing.assert_allclose(corners, expected, atol=1e-9)
 
 
 def _corner_ws(homography: NDArray[np.float64], cx: float, cy: float, w: float, h: float) -> NDArray[np.float64]:
-    corners = [(cx - w / 2, cy - h / 2), (cx + w / 2, cy - h / 2), (cx + w / 2, cy + h / 2), (cx - w / 2, cy + h / 2)]
-    return np.array([(homography @ np.array([u, v, 1.0]))[2] for u, v in corners])
+    return np.array([(homography @ np.array([u, v, 1.0]))[2] for u, v in _corners(cx, cy, w, h)])
 
 
 def test_project_bbox_rejects_box_above_horizon() -> None:
@@ -354,3 +354,11 @@ def test_video_faster_than_log_aligns_frames_by_time() -> None:
     errors = np.linalg.norm(_positions(result) - truth, axis=1)
     assert len(result) == n_frames
     assert errors.max() < LAG_TOLERANCE_M
+
+
+def test_tracks_without_rows_give_empty_table_with_output_columns() -> None:
+    flight = _hover(NADIR)
+    tracks = _fixed_pixel_tracks([CENTRE], len(flight.times_s)).iloc[0:0]
+    result = _convert(tracks, flight)
+    assert result.empty
+    assert list(result.columns) == WORLD_TRAJECTORY_SCHEMA.get_output_columns()
