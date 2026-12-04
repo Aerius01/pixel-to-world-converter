@@ -32,10 +32,10 @@ MarlinTracking at `bb460dc` (`david-rework`) passes the flight log to the conver
 | D5 | One shared pose function used by both `convert_pixel_to_world` and `build_frame_homographies`; `get_velocity_enu` deleted. | The duplication carried the bug twice. |
 | D6 | A pixel whose ray does not hit the sea in front of the camera (ray parallel to the sea or pointing above the horizon) raises `ProjectionError(PixelToWorldError)` naming the frame and pixel. The current fallback (camera altitude as scale) is removed. | No silent fallback (user's global rule); never happens on downward footage. |
 | D7 | Scope: frame, rotation, velocity mapping, pose deduplication only. Kalman noise matrices, terrain, the 60-frame velocity averaging and the 10 m/s clamp stay as they are (grill round 1). | Keeps before/after differences attributable to the fix. |
-| D8 | Release: after Phase 2 and the user's approval, push the converter's `main` to GitHub (`Aerius01/pixel-to-world-converter`), version 2.0.0, tag `v2.0.0`; MarlinTracking pins `@v2.0.0`. The push needs the user's go-ahead at that moment. | Grill round 1. |
+| D8 | Release: after Phase 2 and the user's approval, push the converter's `main` to GitHub (`Aerius01/pixel-to-world-converter`), version 2.0.0, no tag; MarlinTracking pins the pushed commit hash. The push needs the user's go-ahead at that moment. | Grill round 1; tag dropped by the user in Phase 2 (a plain push with an exact pin is enough). |
 | D9 | MarlinTracking records the installed converter version (`importlib.metadata.version("pixel-to-world-converter")`) in each video's `settings.yaml` and reruns conversion when it differs; a record without the field counts as outdated. | Existing wrong outputs are redone automatically on the next notebook run. |
 | D10 | Converter tests: pytest, real data where it is cheap. Tests needing the sample data are marked `data` and fail with a clear message when the data folder is missing (no skip). Data folder: env var `PTW_SAMPLE_DATA`, default `<main checkout>/../01-Marlin-Tracking/matt-data/Moderndataset_stat_mob`, main checkout found via `git rev-parse --git-common-dir` so worktrees resolve it too. Research data never enters the repo. | Grill round 1 (decided with Jev). |
-| D11 | Real-video validation (Phase 2): sea-surface optical flow projected to the ground must stay nearly still; the D3 convention must beat its plausible alternatives (yaw sign flipped, image rotated 180 degrees, velocity sign variants) on the same frames. | Synthetic tests only prove the code matches our convention, not that DJI's angles mean what we assume (grill round 1, decided with Jev). |
+| D11 | **Dropped in Phase 2 (user, out of scope; see `TODO.md`).** Real-video validation: sea-surface optical flow projected to the ground must stay nearly still; the D3 convention must beat its plausible alternatives (yaw sign flipped, image rotated 180 degrees, velocity sign variants) on the same frames. | Synthetic tests only prove the code matches our convention, not that DJI's angles mean what we assume (grill round 1, decided with Jev). |
 | D12 | Before/after comparison on the 14 flights' human-corrected tracks against (a) the converter at `41f28c0` on the same inputs and (b) the February 2026 outputs the scientists hold (`processed_tracks/`). Input differences are reported separately from converter differences. | User request plus grill round 2. |
 | D13 | The comparison reports two views per flight: (1) by column name, what a script reading `avg_pos_x`, `avg_pos_y`, `angle`, ... sees; (2) physical change after mapping old columns to East/North (old `avg_pos_y` = East, old `avg_pos_x` = North, old velocities likewise, old angle in maths style = `90 - old_angle`, wrapped to (-180, 180]): position shift median / 95th percentile / max, velocity change, heading change. | Answers "do my scripts break" and "how wrong were the old positions". |
 | D14 | Comparison deliverable: script `scripts/compare_versions.py` committed; summary `reports/2.0.0-comparison.md` with PNG plots in `reports/2.0.0-comparison/`, committed (the user sends it to the scientists; no web page). Full per-flight CSV tables and corrected outputs go to an output folder outside the repo. | Grill rounds 2 and 3. |
@@ -158,7 +158,7 @@ Grill (Phase 1, 2026-12-04; all accepted as recommended):
 
 Phase 1 gate: lint clean; fast and data tests green in `gps-converter-env`; full suite green in `marlin-tracking`.
 
-### Phase 2: Real-video validation and before/after report (four WPs, three waves)
+### Phase 2: Before/after report and frame-gap velocity fix (three WPs, three waves; WP 2.1 dropped)
 
 Branch `wf-2-validation` off `main` after the Phase 1 merge.
 
@@ -170,8 +170,12 @@ Grill (Phase 2, 2026-12-04; all accepted as recommended):
 - G8: the corrected CSVs for the scientists (D15) come from final 2.0.0, so the comparison reruns after WP 2.3 (WP 2.4).
 - G9: comparison output folder (final run): `~/Desktop/01-Marlin-Tracking/matt-data/processed_tracks_2.0.0/` with `world_coordinates/`, `preferred_format/`, `tables/`. Wave-1 runs write to the worker's scratch dir.
 - Orchestrator decisions (shown, no objection): three waves (2.1 + 2.2; 2.3; 2.4); WP 2.2 stays Sonnet with stronger checks (Jev flagged hidden-bug risk); the optical-flow test imports the script by file path and has a runtime bound; WP 2.3 is Sonnet with bitwise checks; a target whose frames do not strictly increase raises `DataLoadError` (a zero or negative frame gap has no velocity; never happens in the samples).
+- G10 (user, after WP 2.1's stop report): optical-flow validation (D11, WP 2.1) is out of scope; its findings and the open camera-scale question go to `TODO.md`. No `v2.0.0` tag: a plain push of `main`, MarlinTracking pins the commit hash (D8). Version stays 2.0.0, so D9 still triggers reconversion.
 
-#### WP 2.1: Optical-flow validation
+#### WP 2.1: Optical-flow validation (DROPPED)
+
+Dropped by the user after the worker's stop report (2026-12-04): out of scope for the coordinate fix. Findings and the open camera-scale question are in `TODO.md`; nothing committed.
+
 
 - **Model:** Opus. **Wave:** 1.
 - **Owns:** `scripts/validate_optical_flow.py`, `tests/test_optical_flow.py` (marker `data`).
@@ -203,7 +207,7 @@ Grill (Phase 2, 2026-12-04; all accepted as recommended):
 - **Scope:** G7, G8. Add an option `--coordinate-fix <worktree of the wave-1 head>`; when given, the script also runs that version and writes a "Velocity at frame gaps" section/table (rows affected per flight, median / 95th percentile / max change of speed and heading on those rows). Rerun the full comparison against final 2.0.0 with output to G9's folder; regenerate the report's tables and plots; add the new section with a plain-words explanation; state where the corrected files are (G9).
 - **Must pass:** script runs on all 14 flights; report renders; the new section's affected-row counts are consistent with the 694 gap steps (explain any difference); position figures in the report identical to WP 2.2's; G9 folder holds 14 world and 14 preferred-format CSVs; lint clean.
 
-Phase 2 gate: lint and all tests green in both envs. Then the user reads `reports/2.0.0-comparison.md`. On approval: merge, tag `v2.0.0`, push `main` and the tag (D8).
+Phase 2 gate: lint and all tests green in both envs. Then the user reads `reports/2.0.0-comparison.md`. On approval: merge and push `main` (D8, no tag); record the pushed commit hash for WP 3.1's pin.
 
 ### Phase 3: MarlinTracking on 2.0.0 (one WP)
 
@@ -213,7 +217,7 @@ Repo `~/Desktop/01-Marlin-Tracking/MarlinTracking`; follow its `CLAUDE.md` (inte
 
 - **Model:** Sonnet. **Wave:** 1.
 - **Owns:** `pyproject.toml` (pin), `marlin_pipeline/conversion/trajectory_video.py`, `marlin_pipeline/settings_record.py`, `marlin_pipeline/conversion/stage.py`, `marlin_pipeline/conversion/outlines.py` (docstrings only), `tests/test_conversion.py`, `tests/test_core.py` (settings record tests if any), `0_Notebooks/02-inference.ipynb` (markdown text only, if wording needs it).
-- **Scope:** pin `pixel-to-world-converter @ git+https://github.com/Aerius01/pixel-to-world-converter.git@v2.0.0` and reinstall it in `marlin-tracking`. `trajectory_video.py`: `avg_pos_x` is East, `avg_pos_y` North; drop the compensation and its comment. D9: `VideoSettings` gains `converter_version: str | None`; conversion writes it; `conversion_needed` also returns True when it differs from the installed version or is missing. Check `outlines.py` and the notebook text now hold (orientation counterclockwise from East, outlines in East/North metres) and fix any wording that does not. Tests: version mismatch and missing field trigger reconversion; trajectory video lat/lon of a known ENU offset lands on the right side of the reference.
+- **Scope:** pin `pixel-to-world-converter @ git+https://github.com/Aerius01/pixel-to-world-converter.git@<pushed Phase 2 commit hash>` (D8) and reinstall it in `marlin-tracking`. `trajectory_video.py`: `avg_pos_x` is East, `avg_pos_y` North; drop the compensation and its comment. D9: `VideoSettings` gains `converter_version: str | None`; conversion writes it; `conversion_needed` also returns True when it differs from the installed version or is missing. Check `outlines.py` and the notebook text now hold (orientation counterclockwise from East, outlines in East/North metres) and fix any wording that does not. Tests: version mismatch and missing field trigger reconversion; trajectory video lat/lon of a known ENU offset lands on the right side of the reference.
 - **Must pass:** MarlinTracking lint and fast tests green; GPU suite green (orchestrator runs it once, warning the user about the monitor blank); a BB45 conversion through the notebook shows the trajectory plot consistent with the video (human check).
 
 Phase 3 gate: as above; push `david-rework` only with the user's go-ahead.
